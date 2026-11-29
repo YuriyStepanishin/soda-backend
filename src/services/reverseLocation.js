@@ -8,7 +8,7 @@ function formatPhotoLocation(address = {}) {
   const building = address.house_number || '';
   const formatted = [street && [street, building].filter(Boolean).join(', '), address.neighbourhood || '']
     .filter(Boolean).join(' · ');
-  const settlement = [address.city, address.town, address.village]
+  const settlement = [address.city, address.town, address.village, address.hamlet, address.isolated_dwelling]
     .find(name => typeof name === 'string' && name.trim());
   return { locality: String(locality), address: String(formatted), settlement: settlement?.trim() ?? '' };
 }

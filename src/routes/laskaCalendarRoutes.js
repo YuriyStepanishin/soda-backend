@@ -10,7 +10,10 @@ import { equipmentScope } from '../utils/laskaEquipmentScope.js';
 
 const router = Router();
 const pool = getPool('laska');
-const querySchema = z.object({
+const seasonalFilters = z.object({
+  includeSeasonal: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+});
+const querySchema = seasonalFilters.extend({
   date: z.iso.date().refine(date => !date.startsWith('0000-')),
   agent: z.string().trim().max(200).optional(),
   department: z.string().trim().max(200).optional(),
@@ -20,7 +23,6 @@ const allowedRoutes = `
   FROM public.sales_routes r
   WHERE r.tenant_id = 'LASKA' AND nullif(btrim(r.store_code), '') IS NOT NULL
     AND nullif(btrim(r.store_name), '') IS NOT NULL AND nullif(btrim(r.agent_name), '') IS NOT NULL
-    AND r.is_seasonal IS DISTINCT FROM true
     AND ($1 IN ('admin', 'manager')
       OR ($1 = 'agent' AND $2 <> '' AND ${routeAgent} = ${laskaAgentKey('$2')})
       OR ($1 = 'supervisor' AND EXISTS (
@@ -39,9 +41,10 @@ export const calendarRouteSql = `
     SELECT DISTINCT ON (r.store_code)
       r.id::text, r.store_code, r.store_name, r.agent_name, r.stop_order, r.locality_name
     ${allowedRoutes}
+      AND ($7::boolean OR r.is_seasonal IS DISTINCT FROM TRUE)
       AND ${routeAgent} = $4
       AND $5 = ANY(string_to_array(replace(COALESCE(r.route_day, ''), ' ', ''), ','))
-    ORDER BY r.store_code, r.stop_order NULLS LAST, r.updated_at DESC NULLS LAST, r.id DESC
+    ORDER BY r.store_code, (r.is_seasonal IS TRUE), r.stop_order NULLS LAST, r.updated_at DESC NULLS LAST, r.id DESC
   ), product_groups AS (
     SELECT btrim(product_name) AS name, max(nullif(btrim(group_name), '')) AS group_name
     FROM public.products GROUP BY 1
@@ -95,6 +98,7 @@ const availableAgentsSql = `
   WITH scheduled AS (
     SELECT ${routeAgent} AS id, min(btrim(r.agent_name)) AS name
     ${allowedRoutes}
+      AND ($4::boolean OR r.is_seasonal IS DISTINCT FROM TRUE)
     GROUP BY 1
   ), roster AS (
     SELECT ${laskaAgentKey('a.ta')} AS id, min(btrim(a.ta)) AS name
@@ -125,8 +129,10 @@ router.use(validateSalesTenantHeader, authenticate, resolveSalesTenant(), (req, 
 });
 
 router.get('/filters', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR), async (req, res, next) => {
+  const parsed = seasonalFilters.safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ message: 'Некоректні параметри календаря.' });
   try {
-    const { rows: agents } = await pool.query(availableAgentsSql, scopeFor(req.user));
+    const { rows: agents } = await pool.query(availableAgentsSql, [...scopeFor(req.user), parsed.data.includeSeasonal]);
     return res.json({ agents });
   } catch (error) {
     return next(error);
@@ -137,7 +143,7 @@ router.get('/', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AG
   const parsed = querySchema.safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ message: 'Некоректна дата або параметри маршруту.' });
 
-  const { date, agent, department } = parsed.data;
+  const { date, agent, department, includeSeasonal } = parsed.data;
   if (department && ![ROLES.ADMIN, ROLES.MANAGER].includes(req.user.role)) {
     return res.status(403).json({ message: 'Вибір відділу недоступний.' });
   }
@@ -146,12 +152,12 @@ router.get('/', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AG
   const scope = scopeFor(req.user);
 
   try {
-    const { rows: allowed } = await pool.query(availableAgentsSql, scope);
+    const { rows: allowed } = await pool.query(availableAgentsSql, [...scope, includeSeasonal]);
     const agents = department ? allowed.filter(item => item.departments.includes(department)) : allowed;
     const selected = agent ? agents.find(item => item.id === agent) : agents[0];
     if (agent && !selected) return res.status(403).json({ message: 'Цей маршрут недоступний.' });
     const stores = selected && !isWeekend
-      ? (await pool.query(calendarRouteSql, [...scope, selected.id, day, date])).rows
+      ? (await pool.query(calendarRouteSql, [...scope, selected.id, day, date, includeSeasonal])).rows
       : [];
     return res.json({ date, isWeekend, selectedAgent: selected?.id ?? null, agents, stores });
   } catch (error) {
