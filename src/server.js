@@ -12,7 +12,9 @@ import { logger } from './utils/logger.js';
 import { registerImportSchedules } from './services/registerImportSchedules.js';
 import { notFoundHandler } from './middleware/notFoundHandler.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { authenticate } from './middleware/authenticate.js';
 import { swaggerSpec } from './config/swagger.js';
+import { reverseSettlement } from './services/reverseLocation.js';
 
 import authRoutes from './routes/authRoutes.js';
 import salesRoutes from './routes/sales.routes.js';
@@ -28,6 +30,7 @@ import laskaEquipmentRoutes from './routes/laskaEquipmentRoutes.js';
 import laskaPhotoReportRoutes from './routes/laskaPhotoReportRoutes.js';
 import laskaPlanTargetsRoutes from './routes/laskaPlanTargetsRoutes.js';
 import laskaImportRoutes from './routes/laskaImportRoutes.js';
+import laskaCalendarRoutes from './routes/laskaCalendarRoutes.js';
 
 import motivationRoutes from './modules/motivation/motivation.routes.js';
 import receivablesRoutes from './modules/receivables/receivables.routes.js';
@@ -51,12 +54,14 @@ app.get('/health', (req, res) => {
 
 // Маршрут
 app.use('/api/auth', authRoutes);
+app.post('/api/location/reverse', authenticate, reverseSettlement);
 app.use('/api/sales', compression({ threshold: 1024, level: 4 }), salesRoutes);
 app.use('/api/motivation', motivationRoutes);
 app.use('/api/laska/receivables', receivablesRoutes);
 app.use('/api/laska/equipment', compression({ threshold: 1024, level: 4 }), laskaEquipmentRoutes);
 app.use('/api/laska/photo-reports', laskaPhotoReportRoutes);
 app.use('/api/laska/plan-targets', laskaPlanTargetsRoutes);
+app.use('/api/laska/calendar', laskaCalendarRoutes);
 
 app.use('/api/upload', uploadRoutes);
 app.use('/api/upload/photos', uploadPhotosRoutes);

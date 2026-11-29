@@ -5,6 +5,8 @@ import { ROLES } from '../constants/roles.js';
 import { laskaAgentKey } from '../utils/laskaAgentKey.js';
 import { resolveSalesTenant, validateSalesTenantHeader } from '../middleware/tenant.js';
 import { getPool } from '../db/index.js';
+import { salesResponseCache } from '../middleware/salesResponseCache.js';
+import { syncProductDictionary, withProductDictionaryTransaction } from '../services/laskaProductDictionarySync.js';
 
 const router = Router();
 router.use(validateSalesTenantHeader, authenticate, resolveSalesTenant());
@@ -155,11 +157,19 @@ router.post('/:kind', authorize(ROLES.ADMIN), handle(async (req, res) => {
   const routeExtra = c.table === 'sales_routes' ? 'source_file, ' : '';
   const routeValues = c.table === 'sales_routes' ? "'SODA_ADMIN', " : '';
   const placeholders = keys.map((_, i) => '$' + (i + 1)).join(',');
-  const result = await pool.query(
+  const insert = (db) => db.query(
     `INSERT INTO ${c.table} (${routeExtra}${keys.join(',')}${extra})
      VALUES (${routeValues}${placeholders}${extraValue}) RETURNING *`,
     keys.map(key => values[key]),
   );
+  const result = c.table === 'products'
+    ? await withProductDictionaryTransaction(pool, async client => {
+      const inserted = await insert(client);
+      await syncProductDictionary(client, [inserted.rows[0].id]);
+      return inserted;
+    })
+    : await insert(pool);
+  if (c.table === 'products') salesResponseCache.invalidate('laska');
   res.status(201).json(result.rows[0]);
 }));
 router.put('/:kind/:id', authorize(ROLES.ADMIN), handle(async (req, res) => {
@@ -171,8 +181,19 @@ router.put('/:kind/:id', authorize(ROLES.ADMIN), handle(async (req, res) => {
   }
   const keys = Object.keys(values);
   const extra = c.table === 'sales_routes' ? ", match_status = '" + (values.store_code && values.route_day ? 'confirmed' : 'pending') + "', updated_at = now()" : '';
-  const result = await pool.query('UPDATE ' + c.table + ' SET ' + keys.map((k, i) => k + ' = $' + (i + 1)).join(', ') + extra + ' WHERE id = $' + (keys.length + 1) + ' RETURNING *', [...keys.map(k => values[k]), req.params.id]);
+  const update = db => db.query('UPDATE ' + c.table + ' SET ' + keys.map((k, i) => k + ' = $' + (i + 1)).join(', ') + extra + ' WHERE id = $' + (keys.length + 1) + ' RETURNING *', [...keys.map(k => values[k]), req.params.id]);
+  const result = c.table === 'products'
+    ? await withProductDictionaryTransaction(pool, async client => {
+      const { rows: [before] } = await client.query('SELECT product_name FROM public.products WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (!before) return { rowCount: 0 };
+      const updated = await update(client);
+      const after = updated.rows[0];
+      await syncProductDictionary(client, [after.id], before.product_name !== after.product_name ? before.product_name : null);
+      return updated;
+    })
+    : await update(pool);
   if (!result.rowCount) return res.status(404).json({ message: 'Запис не знайдено.' });
+  if (c.table === 'products') salesResponseCache.invalidate('laska');
   res.json(result.rows[0]);
 }));
 router.delete('/:kind/:id', authorize(ROLES.ADMIN), handle(async (req, res) => {

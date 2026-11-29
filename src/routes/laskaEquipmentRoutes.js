@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getPool } from '../db/index.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { resolveSalesTenant, validateSalesTenantHeader } from '../middleware/tenant.js';
+import { equipmentScope, equipmentScopeParams } from '../utils/laskaEquipmentScope.js';
 
 const router = Router();
 const pageSize = 50;
@@ -11,22 +12,11 @@ const filters = z.object({
   page: z.coerce.number().int().min(1).max(10000).default(1),
 });
 
-const equipmentScope = `e.tenant_id = 'LASKA'
-  AND nullif(btrim(e.store_code), '') IS NOT NULL
-  AND (
-    $1 IN ('admin', 'manager', 'brand_manager')
-    OR ($1 = 'agent' AND lower(btrim(e.agent_name)) = lower(btrim($2)))
-    OR ($1 = 'supervisor' AND EXISTS (
-      SELECT 1 FROM public.agents a
-       WHERE lower(btrim(a.ta)) = lower(btrim(e.agent_name))
-         AND a.department = ANY($3::text[])
-    ))
-  )`;
-
 const equipmentSearch = `$4 = '' OR strpos(lower(concat_ws(' ', e.store_name, e.store_code,
   e.equipment_name, e.serial_number, e.route_code, e.agent_name)), lower($4)) > 0`;
 
 const storeFilters = filters.extend({
+  storeCode: z.string().min(1).max(160).optional(),
   route: z.string().trim().max(80).default(''),
   presence: z.enum(['all', 'present', 'absent', 'unknown']).default('all'),
   pageSize: z.enum(['20', '50']).default('50').transform(Number),
@@ -40,7 +30,6 @@ router.use(validateSalesTenantHeader, authenticate, resolveSalesTenant(), (req, 
 });
 
 router.get('/', async (req, res) => {
-  const { role, representative, department, departments } = req.user;
   const parsed = filters.safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ message: 'Некоректні параметри пошуку' });
 
@@ -54,7 +43,7 @@ router.get('/', async (req, res) => {
       WHERE ${equipmentScope} AND (${equipmentSearch})
       ORDER BY e.route_code, e.store_name, e.store_code, e.source_file_id, e.source_sheet, e.source_row
       LIMIT $5 OFFSET $6`,
-    [role, representative || null, departments?.length ? departments : [department].filter(Boolean), search, pageSize + 1, (page - 1) * pageSize],
+    [...equipmentScopeParams(req.user), search, pageSize + 1, (page - 1) * pageSize],
   );
 
   res.set('Cache-Control', 'no-store').json({
@@ -67,8 +56,7 @@ router.get('/stores', async (req, res) => {
   const parsed = storeFilters.safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ message: 'Некоректні параметри пошуку' });
 
-  const { role, representative, department, departments } = req.user;
-  const { search, page, route, presence, pageSize: storePageSize } = parsed.data;
+  const { search, page, route, presence, pageSize: storePageSize, storeCode } = parsed.data;
   const { rows: [result] } = await getPool('laska').query(
     `WITH scoped AS (
        SELECT e.route_code, e.agent_name, e.store_code, e.store_name, e.equipment_name,
@@ -76,7 +64,7 @@ router.get('/stores', async (req, res) => {
               e.contract_date::text, e.contract_number, e.recorded_value::text,
               e.source_file_id, e.source_sheet, e.source_row
          FROM public.outlet_equipment e
-        WHERE ${equipmentScope}
+        WHERE ${equipmentScope} AND ($9::text IS NULL OR e.store_code = $9)
      ), filtered AS (
        SELECT * FROM scoped
         WHERE ($7 = '' OR route_code = $7)
@@ -106,7 +94,7 @@ router.get('/stores', async (req, res) => {
      )
      SELECT COALESCE((SELECT jsonb_agg(p ORDER BY p.store_name, p.store_code) FROM store_page p), '[]') AS stores,
             ARRAY(SELECT DISTINCT route_code FROM scoped WHERE nullif(btrim(route_code), '') IS NOT NULL ORDER BY route_code) AS routes`,
-    [role, representative || null, departments?.length ? departments : [department].filter(Boolean), search, storePageSize + 1, (page - 1) * storePageSize, route, presence],
+    [...equipmentScopeParams(req.user), search, storePageSize + 1, (page - 1) * storePageSize, route, presence, storeCode ?? null],
   );
 
   res.set('Cache-Control', 'no-store').json({

@@ -10,9 +10,11 @@ export const receivablesFilters = z.object({
   representatives: jsonParameter(z.array(z.object({agent: z.string().max(200).nullable(), route: z.string().max(200)}).strict()).max(100)).optional(),
   statuses: jsonParameter(z.array(status).max(4)).optional(),
   search: z.string().max(200).optional(), status: status.optional(),
+  storeCode: z.string().trim().min(1).max(200).optional(),
+  storeAgent: z.string().trim().min(1).max(200).optional(),
   minDays: z.coerce.number().int().min(0).max(100000).optional(),
   page: z.coerce.number().int().min(1).max(100000).optional(),
-}).strict();
+}).strict().refine(({ storeCode, storeAgent }) => Boolean(storeCode) === Boolean(storeAgent));
 
 // Preserve each agent/route pair. Separate IN lists would accidentally combine
 // the selected agent from one pair with the selected route from another.

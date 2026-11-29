@@ -2,12 +2,14 @@ import { processGoogleDriveImports } from './olgatorgProcessGoogleDriveImports.j
 import { processLaskaGoogleDriveImports } from './laskaProcessGoogleDriveImports.js';
 import { scheduleImport } from '../utils/scheduleImport.js';
 import { processReceivablesImports } from '../modules/receivables/receivables.service.js';
+import { importProducts } from './laskaDictionaryService.js';
 
 const isEnabled = (value, defaultValue) =>
   (value || defaultValue).toLowerCase() === 'true';
 
 export const registerImportSchedules = () => {
   const timezone = process.env.DB_TIMEZONE;
+  const startedAt = new Date();
   process.env.TZ = process.env.TZ || timezone;
 
   scheduleImport({
@@ -32,5 +34,14 @@ export const registerImportSchedules = () => {
     timezone,
     label: 'LASKA Import Cron',
     run: processLaskaGoogleDriveImports,
+  });
+
+  scheduleImport({
+    enabled: Boolean(process.env.LASKA_DICTIONARIES_FOLDER_ID)
+      && isEnabled(process.env.LASKA_PRODUCT_DICTIONARY_CRON_ENABLED, 'true'),
+    schedule: process.env.LASKA_PRODUCT_DICTIONARY_CRON_SCHEDULE || '*/5 * * * *',
+    timezone: timezone || 'Europe/Kyiv',
+    label: 'LASKA Product Dictionary Cron',
+    run: () => importProducts({ automated: true, startedAt }),
   });
 };

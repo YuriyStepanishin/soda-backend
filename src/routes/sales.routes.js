@@ -10,7 +10,7 @@ import { getSalesComparison } from '../modules/sales/salesComparison.controller.
 const router = Router();
 const withSalesTenant = [validateSalesTenantHeader, authenticate, resolveSalesTenant()];
 
-// Persistent revision changes only after a successful sales import commit.
+// Persistent revision advances after a committed sales import or dictionary sync.
 router.get('/revision', ...withSalesTenant, async (req, res, next) => {
   try {
     const result = await getPool(req.salesTenant).query(

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { buildScope } from './receivables.domain.js';
 import { representativeCondition } from './receivables.filters.js';
+import { laskaAgentKey } from '../../utils/laskaAgentKey.js';
 const schema = readFileSync(new URL('./receivables.schema.sql', import.meta.url), 'utf8');
 export function createReceivablesRepository(pool) {
   let ready;
@@ -59,6 +60,25 @@ export function createReceivablesRepository(pool) {
         conditions.push(representativeCondition(params.length));
       }
       if (query.search) add("(store_name ILIKE ? OR document_number ILIKE ?)", `%${query.search}%`);
+      if (query.storeCode && query.storeAgent) {
+        params.push(query.storeCode, query.storeAgent);
+        const code = '$' + (params.length - 1);
+        const agent = laskaAgentKey('$' + params.length);
+        conditions.push(`${laskaAgentKey('laska_receivables.agent')} = ${agent}
+          AND lower(btrim(laska_receivables.store_name)) IN (
+            SELECT lower(btrim(r.store_name)) FROM public.sales_routes r
+            WHERE r.tenant_id = 'LASKA' AND r.store_code = ${code}
+              AND ${laskaAgentKey('r.agent_name')} = ${agent}
+            UNION
+            SELECT lower(btrim(s.store_name)) FROM public.sales s
+            WHERE s.store_code = ${code} AND ${laskaAgentKey('s.ta')} = ${agent}
+          ) AND NOT EXISTS (
+            SELECT 1 FROM public.sales_routes other
+            WHERE other.tenant_id = 'LASKA' AND other.store_code <> ${code}
+              AND ${laskaAgentKey('other.agent_name')} = ${agent}
+              AND lower(btrim(other.store_name)) = lower(btrim(laska_receivables.store_name))
+          )`);
+      }
       if (query.minDays !== undefined) add('shipped_days > ?', query.minDays);
       const where = conditions.join(' AND ');
       const status = `CASE WHEN balance<0 THEN 'prepayment' WHEN balance>0 AND NOT is_network AND shipped_days>=21 THEN 'penalty'
