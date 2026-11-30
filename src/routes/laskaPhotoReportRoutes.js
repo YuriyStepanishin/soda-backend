@@ -204,7 +204,7 @@ router.get('/stats', async (req, res) => {
   res.json(stats);
 });
 
-router.delete('/:id/photos/:index', manageReports, async (req, res) => {
+router.delete('/:id/photos/:index', authorize(ROLES.ADMIN, ROLES.MANAGER), async (req, res) => {
   if (!/^[0-9a-f-]{36}$/i.test(req.params.id) || !/^\d+$/.test(req.params.index)) {
     return res.status(400).json({ message: 'Некоректний ідентифікатор фото.' });
   }
