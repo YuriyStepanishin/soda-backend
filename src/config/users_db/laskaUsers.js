@@ -1,6 +1,13 @@
 import { ROLES } from '../../constants/roles.js';
 
 export const users = {
+  'okhrystofor@gmail.com': {
+    role: ROLES.AGENT,
+    tenant: 'laska',
+    department: 'Областний відділ',
+    representative: 'Христофор Олександр',
+  },
+
   'kristal-km@ukr.net': {
     role: ROLES.MANAGER,
     tenant: 'laska',
