@@ -20,7 +20,13 @@ export function createMotivationRepository(pool) {
     async read() {
       await ensureSchema();
       const { rows } = await pool.query('SELECT data, revision FROM motivation_state WHERE id = 1');
-      return rows[0] || { data: initialState(), revision: 0 };
+      if (rows[0]) return rows[0];
+      const roster = await pool.query(`
+        SELECT 'neon-' || id AS id, ta AS name FROM agents
+        WHERE department IN ('Областний відділ', 'Місто') AND nullif(trim(ta), '') IS NOT NULL
+        ORDER BY department, ta, id
+      `);
+      return { data: { ...initialState(), agents: roster.rows }, revision: 0 };
     },
     async history(before = null) {
       await ensureSchema();

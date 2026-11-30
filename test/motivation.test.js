@@ -25,7 +25,8 @@ test('confirmed results need evidence, owner and numeric fact/target; missing re
 });
 test('imports reject duplicate IDs, unknown agents and invalid team size atomically', () => {
   const data = initialState();
-  for (const modified of [{ ...data, agents: data.agents.slice(1) }, { ...data, agents: data.agents.map(() => data.agents[0]) }, { ...data, records: [record(), record()] }, { ...data, records: [{ ...record(), agent: 'unknown' }] }]) assert.equal(stateSchema.safeParse(modified).success, false);
+  assert.ok(stateSchema.safeParse({ ...data, agents: Array.from({ length: 25 }, (_, i) => ({ id: String(i + 1), name: 'ТА ' + (i + 1) })) }).success);
+  for (const modified of [{ ...data, agents: [] }, { ...data, agents: data.agents.map(() => data.agents[0]) }, { ...data, records: [record(), record()] }, { ...data, records: [{ ...record(), agent: 'unknown' }] }]) assert.equal(stateSchema.safeParse(modified).success, false);
 });
 function fakePool({ conflict = false, auditFailure = false } = {}) {
   const calls = []; let released = false;
