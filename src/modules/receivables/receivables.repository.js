@@ -47,6 +47,44 @@ export function createReceivablesRepository(pool) {
       } catch (error) { await client.query('ROLLBACK'); throw error; }
       finally { client.release(); }
     },
+    async readInvoice(user, { id, date, number, store, route }) {
+      await ensure();
+      const { sql, params } = buildScope(user);
+      const offset = params.length;
+      const { rows } = await pool.query(`WITH debt AS MATERIALIZED (
+        SELECT * FROM public.laska_receivables
+        WHERE ${sql} AND source_row = $${offset + 1}
+          AND document_date = $${offset + 2}::date AND document_number = $${offset + 3}
+          AND store_name = $${offset + 4} AND route = $${offset + 5}
+      ), items AS MATERIALIZED (
+        SELECT s.id, s.store_code, s.document_id, s.product_code, s.product_name, s.quantity,
+          coalesce(s.unit_price, s.price) AS price, s.amount,
+          lower(btrim(s.store_name)) = lower(btrim(d.store_name)) AS same_store
+        FROM debt d
+        JOIN public.sales s ON s.sale_date = d.document_date AND s.invoice_number = d.document_number
+          AND ${laskaAgentKey('s.ta')} = ${laskaAgentKey("coalesce(nullif(btrim(d.source_agent), ''), d.agent)")}
+        WHERE s.tenant_id = 'laska' AND nullif(btrim(s.store_code), '') IS NOT NULL
+          AND nullif(btrim(s.product_name), '') IS NOT NULL
+      ), documents AS (
+        SELECT store_code, document_id, bool_or(same_store) AS same_store
+        FROM items GROUP BY store_code, document_id
+        HAVING (sum(amount) < 0) = ((SELECT document_type FROM debt) = 'return')
+          AND (bool_or(same_store) OR abs(abs(sum(amount)) - abs((SELECT document_amount FROM debt))) <= 0.02)
+      ), ranked AS (
+        SELECT *, dense_rank() OVER (ORDER BY (same_store IS TRUE) DESC) AS priority FROM documents
+      ), matched AS (
+        SELECT i.* FROM items i JOIN ranked r ON r.store_code = i.store_code
+          AND r.document_id IS NOT DISTINCT FROM i.document_id
+        WHERE r.priority = 1 AND (SELECT count(*) FROM ranked WHERE priority = 1) = 1
+      )
+      SELECT d.store_name AS store, d.document_date::text AS date, d.document_number AS number,
+        d.document_amount::float8 AS amount,
+        (SELECT sum(amount)::float8 FROM matched) AS "itemsTotal",
+        coalesce((SELECT jsonb_agg(jsonb_build_object('id', id::text, 'code', product_code, 'name', product_name,
+          'quantity', quantity, 'price', price, 'amount', amount) ORDER BY id) FROM matched), '[]'::jsonb) AS items
+      FROM debt d`, [...params, id, date, number, store, route]);
+      return rows[0] ?? null;
+    },
     async read(user, query) {
       await ensure();
       const scope = buildScope(user);
