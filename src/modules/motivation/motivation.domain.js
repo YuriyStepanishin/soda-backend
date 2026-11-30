@@ -22,12 +22,12 @@ const result = z.object({
   }
 });
 export const stateSchema = z.object({
-  agents: z.array(z.object({ id: z.string().min(1).max(100), name: z.string().trim().min(1).max(200) })).length(10),
+  agents: z.array(z.object({ id: z.string().min(1).max(100), name: z.string().trim().min(1).max(200) })).min(1).max(1000),
   records: z.array(result).max(10000),
   budget: z.number().finite().min(0).max(1000000), buffer: z.number().int().min(0).max(90),
 }).superRefine((data, ctx) => {
   const ids = new Set(data.agents.map(a => a.id));
-  if (ids.size !== 10 || new Set(data.records.map(r => r.id)).size !== data.records.length || data.records.some(r => !ids.has(r.agent))) {
+  if (ids.size !== data.agents.length || new Set(data.records.map(r => r.id)).size !== data.records.length || data.records.some(r => !ids.has(r.agent))) {
     ctx.addIssue({ code: 'custom', message: 'Перевірте унікальні ID агентів, записів та прив’язку результатів' });
   }
 });
