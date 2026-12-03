@@ -1,0 +1,91 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { ROLES } from '../constants/roles.js';
+import { getPool } from '../db/index.js';
+import { authenticate } from '../middleware/authenticate.js';
+import { authorize } from '../middleware/authorize.js';
+import { resolveSalesTenant, validateSalesTenantHeader } from '../middleware/tenant.js';
+import { laskaAgentKey } from '../utils/laskaAgentKey.js';
+
+const router = Router();
+const pool = getPool('laska');
+const schema = z.object({ agent: z.string().trim().max(200).optional(), department: z.string().trim().max(200).optional(), group: z.string().trim().max(200).optional() });
+const days = "ARRAY['ПН','ВТ','СР','ЧТ','ПТ','СБ','НД']";
+const routeKey = laskaAgentKey('r.agent_name');
+const allowed = `
+SELECT r.*, ${routeKey} AS agent_key,
+  COALESCE(team.department,'') AS department
+FROM public.sales_routes r
+LEFT JOIN LATERAL (
+ SELECT min(btrim(a.department)) AS department FROM public.agents a
+ WHERE ${laskaAgentKey('a.ta')} = ${routeKey}
+ AND ($1 <> 'supervisor' OR btrim(a.department) = ANY($3::text[]))
+ AND ($4 = '' OR btrim(a.department) = $4)
+) team ON true
+WHERE upper(r.tenant_id) = 'LASKA'
+ AND nullif(btrim(r.store_code),'') IS NOT NULL
+ AND nullif(btrim(r.agent_name),'') IS NOT NULL
+ AND ($1 IN ('admin','manager')
+   OR ($1 = 'agent' AND $2 <> '' AND ${routeKey} = ${laskaAgentKey('$2')})
+   OR ($1 = 'supervisor' AND team.department IS NOT NULL))
+ AND ($4 = '' OR team.department = $4)
+ AND ($5 = '' OR ${routeKey} = $5)`;
+
+export const routeSalesSql = `
+WITH routes AS MATERIALIZED (${allowed}),
+points AS MATERIALIZED (
+ SELECT DISTINCT ON (agent_key,store_code,day)
+ agent_key,agent_name,department,store_code,store_name,locality_name,is_seasonal,stop_order,day
+ FROM routes CROSS JOIN LATERAL unnest(string_to_array(replace(COALESCE(route_day,''),' ',''),',')) AS day
+ WHERE day = ANY(${days})
+ ORDER BY agent_key,store_code,day,(is_seasonal IS TRUE),stop_order NULLS LAST,updated_at DESC NULLS LAST,id DESC
+), keys AS (SELECT DISTINCT agent_key,store_code FROM points),
+codes AS (SELECT btrim(product_code) AS code,max(nullif(btrim(group_name),'')) AS grp FROM public.products WHERE nullif(btrim(product_code),'') IS NOT NULL GROUP BY 1),
+names AS (SELECT btrim(product_name) AS name,max(nullif(btrim(group_name),'')) AS grp FROM public.products GROUP BY 1),
+bounds AS (SELECT date_trunc('week',now() AT TIME ZONE 'Europe/Kyiv')::date AS current_week, (now() AT TIME ZONE 'Europe/Kyiv')::date AS today),
+sales AS (
+ SELECT k.agent_key,s.store_code,s.sale_date-1 AS dt,
+ sum(coalesce(s.amount,0)) AS amount
+ FROM public.sales s JOIN keys k ON k.store_code=s.store_code AND k.agent_key=${laskaAgentKey('s.ta')}
+ CROSS JOIN bounds b
+ LEFT JOIN codes c ON c.code=btrim(s.product_code)
+ LEFT JOIN names n ON n.name=btrim(s.product_name)
+ WHERE lower(s.tenant_id)='laska' AND s.sale_date>=b.current_week-69 AND s.sale_date<=b.today+1
+ AND lower(COALESCE(c.grp,n.grp,nullif(btrim(s.product_group_name),''),'Без групи'))<>'ignore'
+ AND ($6='' OR COALESCE(c.grp,n.grp,nullif(btrim(s.product_group_name),''),'Без групи')=$6)
+ GROUP BY 1,2,3
+), assigned AS (
+ SELECT s.*, chosen.day FROM sales s JOIN LATERAL (
+ SELECT p.day FROM points p WHERE p.agent_key=s.agent_key AND p.store_code=s.store_code
+ ORDER BY (p.day=(${days})[extract(isodow from s.dt)::int]) DESC,array_position(${days},p.day) LIMIT 1
+ ) chosen ON true
+), weekly AS (
+ SELECT a.agent_key,a.store_code,a.day,((date_trunc('week',a.dt)::date-b.current_week)/7+10)::int AS week_index,sum(a.amount) AS amount
+ FROM assigned a CROSS JOIN bounds b GROUP BY 1,2,3,4
+)
+SELECT p.*,ARRAY(SELECT coalesce(w.amount,0)::float8 FROM generate_series(0,10) i
+ LEFT JOIN weekly w ON w.agent_key=p.agent_key AND w.store_code=p.store_code AND w.day=p.day AND w.week_index=i ORDER BY i) AS weeks
+FROM points p ORDER BY p.agent_name,array_position(${days},p.day),p.stop_order NULLS LAST,p.store_name,p.store_code`;
+
+router.use(validateSalesTenantHeader, authenticate, resolveSalesTenant(), (req,res,next) => {
+ if(req.salesTenant !== 'laska') return res.status(403).json({message:'Звіт доступний для ЛАСКА.'});
+ res.set('Cache-Control','no-store'); return next();
+});
+router.get('/', authorize(ROLES.ADMIN,ROLES.MANAGER,ROLES.SUPERVISOR,ROLES.AGENT), async (req,res,next) => {
+ const parsed=schema.safeParse(req.query);
+ if(!parsed.success) return res.status(400).json({message:'Некоректні фільтри.'});
+ const {role,representative,department,departments}=req.user;
+ const {agent='',department:filterDepartment='',group=''}=parsed.data;
+ if(filterDepartment && ![ROLES.ADMIN,ROLES.MANAGER].includes(role)) return res.status(403).json({message:'Вибір відділу недоступний.'});
+ const scope=[role,representative||'',(departments?.length?departments:[department]).filter(Boolean).map(v=>v.trim())];
+ try {
+  const {rows:agents}=await pool.query(`SELECT agent_key AS id,min(agent_name) AS name,array_agg(DISTINCT department) AS departments FROM (${allowed}) a GROUP BY 1 ORDER BY 2`,[...scope,'','']);
+  if(agent && !agents.some(a=>a.id===agent && (!filterDepartment || a.departments.includes(filterDepartment)))) return res.status(403).json({message:'Маршрут недоступний.'});
+  const selected=agent||agents.find(a=>!filterDepartment||a.departments.includes(filterDepartment))?.id||'';
+  const {rows:groups}=await pool.query("SELECT DISTINCT btrim(group_name) AS name FROM public.products WHERE nullif(btrim(group_name),'') IS NOT NULL AND lower(btrim(group_name))<>'ignore' UNION SELECT 'Без групи' ORDER BY 1");
+  const {rows:period}=await pool.query("SELECT date_trunc('week',now() AT TIME ZONE 'Europe/Kyiv')::date::text AS current_week");
+  const rows=selected?(await pool.query(routeSalesSql,[...scope,filterDepartment,selected,group])).rows:[];
+  return res.json({agents,groups:groups.map(g=>g.name),selectedAgent:selected,currentWeek:period[0].current_week,rows});
+ } catch(error){return next(error);}
+});
+export default router;
