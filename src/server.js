@@ -31,6 +31,7 @@ import laskaPhotoReportRoutes from './routes/laskaPhotoReportRoutes.js';
 import laskaPlanTargetsRoutes from './routes/laskaPlanTargetsRoutes.js';
 import laskaImportRoutes from './routes/laskaImportRoutes.js';
 import laskaCalendarRoutes from './routes/laskaCalendarRoutes.js';
+import laskaRouteSalesRoutes from './routes/laskaRouteSalesRoutes.js';
 
 import motivationRoutes from './modules/motivation/motivation.routes.js';
 import receivablesRoutes from './modules/receivables/receivables.routes.js';
@@ -62,6 +63,7 @@ app.use('/api/laska/equipment', compression({ threshold: 1024, level: 4 }), lask
 app.use('/api/laska/photo-reports', laskaPhotoReportRoutes);
 app.use('/api/laska/plan-targets', laskaPlanTargetsRoutes);
 app.use('/api/laska/calendar', laskaCalendarRoutes);
+app.use('/api/laska/route-sales', compression({ threshold: 1024, level: 4 }), laskaRouteSalesRoutes);
 
 app.use('/api/upload', uploadRoutes);
 app.use('/api/upload/photos', uploadPhotosRoutes);
