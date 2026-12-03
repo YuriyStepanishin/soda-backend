@@ -117,7 +117,15 @@ export const buildLaskaWhere = (query = {}) => {
   });
 
   const addValueFilter = (key, expression) => {
-    const values = normalizeFilterValues(query[key]);
+    let raw = query[key];
+    // JSON arrays preserve commas in outlet names. Keep legacy CSV support.
+    if (key === 'store' && typeof raw === 'string' && raw.startsWith('["')) {
+      raw = JSON.parse(raw);
+      if (!Array.isArray(raw) || !raw.every((name) => typeof name === 'string' && name.trim())) {
+        throw new Error('Invalid store filter');
+      }
+    }
+    const values = normalizeFilterValues(raw);
     if (!values.length) return;
 
     if (values.length === 1) {
@@ -138,7 +146,7 @@ export const buildLaskaWhere = (query = {}) => {
   addValueFilter('group', '"Група"');
   addValueFilter('subgroup', '"Підгрупа"');
   addValueFilter('packing', `TRIM(COALESCE("Вес"::text, ''))`);
-  addValueFilter('store', '"ТТ"');
+  addValueFilter('store', 'TRIM("ТТ")');
   addValueFilter('product', '"Наименование товара"');
 
   const departments = normalizeFilterValues(query.departments);
