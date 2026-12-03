@@ -9,7 +9,7 @@ import { laskaAgentKey } from '../utils/laskaAgentKey.js';
 
 const router = Router();
 const pool = getPool('laska');
-const schema = z.object({ agent: z.string().trim().max(200).optional(), department: z.string().trim().max(200).optional(), group: z.string().trim().max(200).optional() });
+const schema = z.object({ agent: z.string().trim().max(200).optional(), department: z.string().trim().max(200).optional(), group: z.string().trim().max(200).optional(), metric: z.enum(['uah','kg']).default('uah') });
 const days = "ARRAY['ПН','ВТ','СР','ЧТ','ПТ','СБ','НД']";
 const routeKey = laskaAgentKey('r.agent_name');
 const allowed = `
@@ -45,7 +45,7 @@ names AS (SELECT btrim(product_name) AS name,max(nullif(btrim(group_name),'')) A
 bounds AS (SELECT date_trunc('week',now() AT TIME ZONE 'Europe/Kyiv')::date AS current_week, (now() AT TIME ZONE 'Europe/Kyiv')::date AS today),
 sales AS (
  SELECT k.agent_key,s.store_code,s.sale_date-1 AS dt,
- sum(coalesce(s.amount,0)) AS amount
+ sum(CASE WHEN $7='kg' THEN coalesce(s.weight,0) ELSE coalesce(s.amount,0) END) AS amount
  FROM public.sales s JOIN keys k ON k.store_code=s.store_code AND k.agent_key=${laskaAgentKey('s.ta')}
  CROSS JOIN bounds b
  LEFT JOIN codes c ON c.code=btrim(s.product_code)
@@ -75,7 +75,7 @@ router.get('/', authorize(ROLES.ADMIN,ROLES.MANAGER,ROLES.SUPERVISOR,ROLES.AGENT
  const parsed=schema.safeParse(req.query);
  if(!parsed.success) return res.status(400).json({message:'Некоректні фільтри.'});
  const {role,representative,department,departments}=req.user;
- const {agent='',department:filterDepartment='',group=''}=parsed.data;
+ const {agent='',department:filterDepartment='',group='',metric}=parsed.data;
  if(filterDepartment && ![ROLES.ADMIN,ROLES.MANAGER].includes(role)) return res.status(403).json({message:'Вибір відділу недоступний.'});
  const scope=[role,representative||'',(departments?.length?departments:[department]).filter(Boolean).map(v=>v.trim())];
  try {
@@ -84,8 +84,8 @@ router.get('/', authorize(ROLES.ADMIN,ROLES.MANAGER,ROLES.SUPERVISOR,ROLES.AGENT
   const selected=agent||agents.find(a=>!filterDepartment||a.departments.includes(filterDepartment))?.id||'';
   const {rows:groups}=await pool.query("SELECT DISTINCT btrim(group_name) AS name FROM public.products WHERE nullif(btrim(group_name),'') IS NOT NULL AND lower(btrim(group_name))<>'ignore' UNION SELECT 'Без групи' ORDER BY 1");
   const {rows:period}=await pool.query("SELECT date_trunc('week',now() AT TIME ZONE 'Europe/Kyiv')::date::text AS current_week");
-  const rows=selected?(await pool.query(routeSalesSql,[...scope,filterDepartment,selected,group])).rows:[];
-  return res.json({agents,groups:groups.map(g=>g.name),selectedAgent:selected,currentWeek:period[0].current_week,rows});
+  const rows=selected?(await pool.query(routeSalesSql,[...scope,filterDepartment,selected,group,metric])).rows:[];
+  return res.json({agents,groups:groups.map(g=>g.name),selectedAgent:selected,metric,currentWeek:period[0].current_week,rows});
  } catch(error){return next(error);}
 });
 export default router;
