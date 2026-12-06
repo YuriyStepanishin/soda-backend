@@ -7,12 +7,14 @@ import { authorize } from '../middleware/authorize.js';
 import { resolveSalesTenant, validateSalesTenantHeader } from '../middleware/tenant.js';
 import { laskaAgentKey } from '../utils/laskaAgentKey.js';
 
+import { createTerritorySalesHandler } from './laskaTerritorySales.js';
+
 const router = Router();
 const pool = getPool('laska');
 const schema = z.object({ agent: z.string().trim().max(200).optional(), department: z.string().trim().max(200).optional(), group: z.string().trim().max(200).optional(), metric: z.enum(['uah','kg']).default('uah') });
 const days = "ARRAY['ПН','ВТ','СР','ЧТ','ПТ','СБ','НД']";
 const routeKey = laskaAgentKey('r.agent_name');
-const allowed = `
+const scopedRoutes = tenantCondition => `
 SELECT r.*, ${routeKey} AS agent_key,
   COALESCE(team.department,'') AS department
 FROM public.sales_routes r
@@ -22,7 +24,7 @@ LEFT JOIN LATERAL (
  AND ($1 <> 'supervisor' OR btrim(a.department) = ANY($3::text[]))
  AND ($4 = '' OR btrim(a.department) = $4)
 ) team ON true
-WHERE upper(r.tenant_id) = 'LASKA'
+WHERE ${tenantCondition}
  AND nullif(btrim(r.store_code),'') IS NOT NULL
  AND nullif(btrim(r.agent_name),'') IS NOT NULL
  AND ($1 IN ('admin','manager')
@@ -30,6 +32,9 @@ WHERE upper(r.tenant_id) = 'LASKA'
    OR ($1 = 'supervisor' AND team.department IS NOT NULL))
  AND ($4 = '' OR team.department = $4)
  AND ($5 = '' OR ${routeKey} = $5)`;
+
+const allowed = scopedRoutes("upper(r.tenant_id) = 'LASKA'");
+const allowedTerritory = scopedRoutes("r.tenant_id IN ('LASKA', 'laska')");
 
 export const routeSalesSql = `
 WITH routes AS MATERIALIZED (${allowed}),
@@ -71,6 +76,9 @@ router.use(validateSalesTenantHeader, authenticate, resolveSalesTenant(), (req,r
  if(req.salesTenant !== 'laska') return res.status(403).json({message:'Звіт доступний для ЛАСКА.'});
  res.set('Cache-Control','no-store'); return next();
 });
+router.get('/territory', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AGENT),
+  createTerritorySalesHandler(pool, allowedTerritory, days));
+
 router.get('/', authorize(ROLES.ADMIN,ROLES.MANAGER,ROLES.SUPERVISOR,ROLES.AGENT), async (req,res,next) => {
  const parsed=schema.safeParse(req.query);
  if(!parsed.success) return res.status(400).json({message:'Некоректні фільтри.'});
