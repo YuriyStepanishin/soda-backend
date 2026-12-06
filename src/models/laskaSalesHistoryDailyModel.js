@@ -170,7 +170,7 @@ export const refreshSalesHistoryDaily = async ({
         MAX(NULLIF(TRIM(p.packaging::text), '')) AS packaging,
         SUM(COALESCE(s.quantity, 0)) AS quantity,
         SUM(COALESCE(s.amount, 0)) AS amount,
-        SUM(COALESCE(s.quantity, 0) * COALESCE(s.weight, 0)) AS weight,
+        SUM(COALESCE(s.weight, 0)) AS weight,
         now()
       FROM public.sales s
       LEFT JOIN public.products p

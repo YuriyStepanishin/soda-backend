@@ -507,7 +507,8 @@ export const getSalesByDays = async (query) => {
     date: DAILY_DATE,
     store: `COALESCE('code:' || NULLIF(TRIM(s.store_code), ''), 'name:' || COALESCE(NULLIF(TRIM(s.store_name), ''), 'Без ТТ'))`,
     amount: 's.amount',
-    weight: 'COALESCE(s.quantity, 0) * COALESCE(s.weight, 0)',
+    // LASKA imports the total weight of each invoice line.
+    weight: 'COALESCE(s.weight, 0)',
     where: filter.where,
   }), filter.params);
   return result.rows;
