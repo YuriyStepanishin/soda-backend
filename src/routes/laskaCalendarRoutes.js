@@ -45,6 +45,16 @@ export const calendarRouteSql = `
       AND ${routeAgent} = $4
       AND $5 = ANY(string_to_array(replace(COALESCE(r.route_day, ''), ' ', ''), ','))
     ORDER BY r.store_code, (r.is_seasonal IS TRUE), r.stop_order NULLS LAST, r.updated_at DESC NULLS LAST, r.id DESC
+  ), debts AS (
+    SELECT d.store_code, sum(d.balance)::float8 AS debt,
+           (sum(d.balance) FILTER (WHERE NOT d.is_network AND d.shipped_days >= 14))::float8 AS due14,
+           (sum(d.balance) FILTER (WHERE NOT d.is_network AND d.shipped_days >= 21))::float8 AS due21
+    FROM public.laska_receivables d
+    JOIN points p USING (store_code)
+    WHERE d.balance > 0 AND ${laskaAgentKey('d.agent')} = $4
+      AND ($1 <> 'supervisor' OR d.department = ANY($3::text[]))
+      AND ($1 <> 'agent' OR d.agent = $2)
+    GROUP BY d.store_code
   ), product_groups AS (
     SELECT btrim(product_name) AS name, max(nullif(btrim(group_name), '')) AS group_name
     FROM public.products GROUP BY 1
@@ -67,12 +77,15 @@ export const calendarRouteSql = `
   )
   SELECT r.*, COALESCE(latest.address, '') AS address, COALESCE(team.department, '') AS department,
          COALESCE(latest.ta, team.ta, r.agent_name) AS history_agent,
+         COALESCE(d.debt, 0) AS debt, COALESCE(d.due14, 0) AS due14, COALESCE(d.due21, 0) AS due21,
+         (SELECT report_date::text FROM public.laska_receivables_sync WHERE id=1) AS debt_date,
          COALESCE(m.average, 0) AS average, COALESCE(m.groups, '[]'::jsonb) AS groups,
          EXISTS (
            SELECT 1 FROM public.outlet_equipment e
            WHERE ${equipmentScope} AND e.store_code = r.store_code AND e.is_present IS DISTINCT FROM FALSE
          ) AS has_equipment
   FROM points r
+  LEFT JOIN debts d USING (store_code)
   LEFT JOIN average_by_store m USING (store_code)
   LEFT JOIN LATERAL (
     SELECT NULLIF(btrim(COALESCE(NULLIF(btrim(s.address), ''), s.outlet_address)), '') AS address, btrim(s.ta) AS ta
@@ -166,3 +179,4 @@ router.get('/', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AG
 });
 
 export default router;
+
