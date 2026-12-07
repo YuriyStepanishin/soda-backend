@@ -18,3 +18,6 @@ CREATE TABLE IF NOT EXISTS laska_receivables_sync (
   networks_modified_time timestamptz NOT NULL, unmatched_routes integer NOT NULL DEFAULT 0,
   control_balance numeric(18,2), control_difference numeric(18,2)
 );
+
+ALTER TABLE public.laska_receivables ADD COLUMN IF NOT EXISTS store_code text;
+CREATE INDEX IF NOT EXISTS laska_receivables_store_code_idx ON public.laska_receivables(store_code);

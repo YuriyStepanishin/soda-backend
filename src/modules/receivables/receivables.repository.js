@@ -3,6 +3,7 @@ import { buildScope } from './receivables.domain.js';
 import { representativeCondition } from './receivables.filters.js';
 import { laskaAgentKey } from '../../utils/laskaAgentKey.js';
 const schema = readFileSync(new URL('./receivables.schema.sql', import.meta.url), 'utf8');
+const resolveCodes = readFileSync(new URL('./receivables.store-codes.sql', import.meta.url), 'utf8');
 export function createReceivablesRepository(pool) {
   let ready;
   const ensure = async () => {
@@ -25,13 +26,14 @@ export function createReceivablesRepository(pool) {
         await client.query('DELETE FROM laska_receivables');
         for (let start = 0; start < documents.length; start += 500) {
           const rows = documents.slice(start, start + 500).map(row => ({ ...row, network: networks.has(row.store.toLocaleLowerCase('uk-UA')) }));
-          await client.query(`INSERT INTO laska_receivables
+          await client.query(`INSERT INTO laska_receivables (source_row, route, store_name, agent, department, source_agent, document_date, document_number, document_type, shipped_days, source_overdue, document_amount, balance, is_network, store_code)
             SELECT x."sourceRow", x.route, x.store, x.agent, x.department, x."sourceAgent", x."documentDate"::date,
-              x.number, x.type, x.days, x."sourceOverdue", x."amountCents" / 100.0, x."balanceCents" / 100.0, x.network
+              x.number, x.type, x.days, x."sourceOverdue", x."amountCents" / 100.0, x."balanceCents" / 100.0, x.network, x."storeCode"
             FROM jsonb_to_recordset($1::jsonb) AS x("sourceRow" int,route text,store text,agent text,department text,
               "sourceAgent" text,"documentDate" text,number text,type text,days int,"sourceOverdue" numeric,
-              "amountCents" numeric,"balanceCents" numeric,network boolean)`, [JSON.stringify(rows)]);
+              "amountCents" numeric,"balanceCents" numeric,network boolean,"storeCode" text)`, [JSON.stringify(rows)]);
         }
+        await client.query(resolveCodes);
         // Source days are authoritative, report date is inferred from date + shipped days.
         const dates = documents.map(row => new Date(new Date(row.documentDate).getTime() + row.days * 86400000).toISOString().slice(0, 10)).sort();
         const reportDate = dates[Math.floor(dates.length / 2)];
@@ -63,13 +65,13 @@ export function createReceivablesRepository(pool) {
         FROM debt d
         JOIN public.sales s ON s.sale_date = d.document_date AND s.invoice_number = d.document_number
           AND ${laskaAgentKey('s.ta')} = ${laskaAgentKey("coalesce(nullif(btrim(d.source_agent), ''), d.agent)")}
-        WHERE s.tenant_id = 'laska' AND nullif(btrim(s.store_code), '') IS NOT NULL
+        WHERE (d.store_code IS NULL OR d.store_code = s.store_code) AND s.tenant_id = 'laska' AND nullif(btrim(s.store_code), '') IS NOT NULL
           AND nullif(btrim(s.product_name), '') IS NOT NULL
       ), documents AS (
         SELECT store_code, document_id, bool_or(same_store) AS same_store
         FROM items GROUP BY store_code, document_id
         HAVING (sum(amount) < 0) = ((SELECT document_type FROM debt) = 'return')
-          AND (bool_or(same_store) OR abs(abs(sum(amount)) - abs((SELECT document_amount FROM debt))) <= 0.02)
+          AND ((SELECT store_code FROM debt) IS NOT NULL OR bool_or(same_store) OR abs(abs(sum(amount)) - abs((SELECT document_amount FROM debt))) <= 0.02)
       ), ranked AS (
         SELECT *, dense_rank() OVER (ORDER BY (same_store IS TRUE) DESC) AS priority FROM documents
       ), matched AS (
@@ -102,20 +104,7 @@ export function createReceivablesRepository(pool) {
         params.push(query.storeCode, query.storeAgent);
         const code = '$' + (params.length - 1);
         const agent = laskaAgentKey('$' + params.length);
-        conditions.push(`${laskaAgentKey('laska_receivables.agent')} = ${agent}
-          AND lower(btrim(laska_receivables.store_name)) IN (
-            SELECT lower(btrim(r.store_name)) FROM public.sales_routes r
-            WHERE r.tenant_id = 'LASKA' AND r.store_code = ${code}
-              AND ${laskaAgentKey('r.agent_name')} = ${agent}
-            UNION
-            SELECT lower(btrim(s.store_name)) FROM public.sales s
-            WHERE s.store_code = ${code} AND ${laskaAgentKey('s.ta')} = ${agent}
-          ) AND NOT EXISTS (
-            SELECT 1 FROM public.sales_routes other
-            WHERE other.tenant_id = 'LASKA' AND other.store_code <> ${code}
-              AND ${laskaAgentKey('other.agent_name')} = ${agent}
-              AND lower(btrim(other.store_name)) = lower(btrim(laska_receivables.store_name))
-          )`);
+        conditions.push(`store_code = ${code} AND ${laskaAgentKey('laska_receivables.agent')} = ${agent}`);
       }
       if (query.minDays !== undefined) add('shipped_days > ?', query.minDays);
       const where = conditions.join(' AND ');
@@ -132,14 +121,14 @@ export function createReceivablesRepository(pool) {
           COALESCE(SUM(balance) FILTER(WHERE balance>0 AND NOT is_network AND shipped_days>=14),0)::float8 AS overdue,
           COALESCE(SUM(balance) FILTER(WHERE balance>0 AND NOT is_network AND shipped_days>=21),0)::float8 AS penalty,
           ROUND(COALESCE(SUM(balance) FILTER(WHERE balance>0 AND NOT is_network AND shipped_days>=21),0) * 0.01, 2)::float8 AS "penaltyAmount",
-          COUNT(DISTINCT (route,store_name))::int AS stores FROM laska_receivables WHERE ${where}`, params)).rows[0];
+          COUNT(DISTINCT (route,store_code,CASE WHEN store_code IS NULL THEN store_name END))::int AS stores FROM laska_receivables WHERE ${where}`, params)).rows[0];
         const selectedStatuses = query.statuses ?? (query.status ? [query.status] : null);
         const statusCondition = selectedStatuses ? ` AND (${status}) = ANY($${params.length + 1}::text[])` : '';
         const filteredParams = selectedStatuses ? [...params, selectedStatuses] : params;
         const total = (await client.query(`SELECT COUNT(*)::int AS count FROM laska_receivables WHERE ${where}${statusCondition}`, filteredParams)).rows[0].count;
         const page = Number(query.page || 1), limit = 100;
         const rows = (await client.query(`WITH scoped AS (
-          SELECT *, SUM(balance) OVER (PARTITION BY agent,department,route,store_name) AS store_balance
+          SELECT *, SUM(balance) OVER (PARTITION BY agent,department,route,store_code,CASE WHEN store_code IS NULL THEN store_name END) AS store_balance
           FROM laska_receivables WHERE ${scope.sql}
         ) SELECT source_row AS id,route,store_name AS store,agent,department,document_date::text AS date,
           document_number AS number,document_type AS type,shipped_days AS days,document_amount::float8 AS amount,balance::float8,

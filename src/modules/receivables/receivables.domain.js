@@ -31,23 +31,31 @@ export function statusFor(days, balance, network) {
 export async function parseReceivables(source) {
   const documents = [];
   let route = '', store = '', totalCents = null;
+  let codeColumn = -1, storeCode = null;
   for await (const { row, rowNumber } of source) {
     const text = cleanText(row[0]);
+    if (rowNumber < 12) {
+      const index = row.findIndex((cell, i) => i >= 13 && textKey(cell) === 'код тт');
+      if (index >= 0) codeColumn = index;
+    }
     if (rowNumber === 12 && /Управлінська організація/i.test(text) && row[12] != null) totalCents = money(row[12]);
     if (rowNumber < 13 || !text) continue;
-    if (/^ПТТ /i.test(text)) { route = text; store = ''; continue; }
+    if (/^ПТТ /i.test(text)) { route = text; store = ''; storeCode = null; continue; }
     if (/^(Реализация товаров и услуг|Возврат товаров от клиента)/i.test(text)) {
       try {
         if (!route || !store || !cleanText(row[10])) throw new Error('Відсутні ПТТ, ТТ або номер');
         const days = Number(row[8]);
         // 1C leaves a zero-day invoice's cell blank.
         if (!Number.isInteger(days) || days < 0) throw new Error('Некоректний вік накладної');
-        documents.push({ sourceRow: rowNumber, route, store, documentDate: documentDate(row[5]),
+        documents.push({ sourceRow: rowNumber, route, store, storeCode: cleanText(row[codeColumn]) || storeCode, documentDate: documentDate(row[5]),
           sourceAgent: cleanText(row[3]), days, sourceOverdue: row[9] == null ? null : Number(row[9]),
           number: cleanText(row[10]), amountCents: row[11] == null ? null : money(row[11]), balanceCents: money(row[12]),
           type: /^Возврат/i.test(text) ? 'return' : 'sale' });
       } catch (error) { throw new Error(`Рядок ${rowNumber}: ${error.message}`); }
-    } else if (route && !row[5] && !row[10] && !/Управлінська організація|Партнер\.Б[иі]знес-рег[иі]он|^Итого|^Разом|^Всього/i.test(text)) store = text;
+    } else if (route && !row[5] && !row[10] && !/Управлінська організація|Партнер\.Б[иі]знес-рег[иі]он|^Итого|^Разом|^Всього/i.test(text)) {
+      store = text;
+      storeCode = cleanText(row[codeColumn]) || null;
+    }
   }
   if (!documents.length) throw new Error('Файл не містить накладних. Попередня дебіторка збережена.');
   // Partner-level adjustments and other document types can make the 1C grand
