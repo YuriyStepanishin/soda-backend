@@ -1,6 +1,6 @@
 {
   "name": "soda-beckend",
-  "version": "3.10.3",
+  "version": "3.10.6",
   "description": "",
   "main": "src/server.js",
   "scripts": {
