@@ -17,7 +17,8 @@ const routeDigits = "NULLIF(ltrim(substring(upper(btrim(a.route)) from '^ПТТ[
 const territoryRouteCode = `CASE WHEN ${routeDigits} IS NOT NULL
   THEN 'ПТТ-' || lpad(${routeDigits}, greatest(2, length(${routeDigits})), '0') END`;
 const scopedRoutes = (tenantCondition, forTerritory = false) => `
-SELECT r.*, ${routeKey} AS agent_key,
+SELECT r.id, r.agent_name, r.store_code, r.store_name, r.route_day, r.stop_order,
+  r.locality_name, r.is_seasonal, r.updated_at, ${routeKey} AS agent_key,
   COALESCE(team.department,'') AS department${forTerritory ? ', team.route_code' : ''}
 FROM public.sales_routes r
 LEFT JOIN LATERAL (
