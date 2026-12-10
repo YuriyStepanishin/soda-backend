@@ -33,18 +33,15 @@ WITH calendar AS (
          r.is_seasonal IS TRUE AS seasonal, r.updated_at, r.id
   FROM (${allowedRoutes}) r
   WHERE ($8::text IS NULL OR BTRIM(r.store_code) = $8)
-), route_stores AS (
-  SELECT agent_key, store_code, BOOL_AND(seasonal) AS seasonal,
-         CASE WHEN BOOL_OR(lower(department) = 'каса') THEN 0 ELSE 1 END AS sale_date_shift
-  FROM points GROUP BY agent_key, store_code
-), stores AS (
-  SELECT DISTINCT ON (store_code) store_code, store_name
-  FROM points
-  ORDER BY store_code, (NULLIF(BTRIM(store_name), '') IS NULL), updated_at DESC NULLS LAST, id DESC
-), localities AS (
-  SELECT DISTINCT ON (store_code) store_code, locality_name
-  FROM points WHERE NULLIF(BTRIM(locality_name), '') IS NOT NULL
-  ORDER BY store_code, updated_at DESC NULLS LAST, id DESC
+), metadata AS (
+  SELECT store_code, bool_and(seasonal) AS seasonal,
+         (array_agg(locality_name ORDER BY updated_at DESC NULLS LAST, id DESC)
+           FILTER (WHERE NULLIF(btrim(locality_name), '') IS NOT NULL))[1] AS locality
+  FROM points GROUP BY store_code
+), roster AS (
+  SELECT ${laskaAgentKey('ta')} AS agent_key,
+         min(nullif(btrim(department), '')) AS department, min(nullif(btrim(route), '')) AS route
+  FROM public.agents GROUP BY 1
 ), product_codes AS MATERIALIZED (
   -- One dictionary lookup per sale; avoid looping over both product catalogs for each sale.
   SELECT jsonb_object_agg(code, name) AS groups FROM (
@@ -60,31 +57,48 @@ WITH calendar AS (
   -- Search each bounded date range once with the sales date index, independently of store estimates.
   SELECT p.year, p.first_day, p.end_day, s.*
   FROM periods p CROSS JOIN LATERAL (
-    SELECT s.store_code, s.ta, s.sale_date, s.product_name, s.product_code,
+    SELECT btrim(s.store_code) AS store_code, s.store_name, s.id, s.ta, s.sale_date,
+           coalesce(nullif(btrim(s.department_name), ''), nullif(btrim(s.department), '')) AS department,
+           nullif(btrim(s.route_name), '') AS route, s.product_name, s.product_code,
            s.product_group_name, s.amount, s.quantity, s.weight
     FROM public.sales s
     WHERE s.sale_date BETWEEN p.first_day AND p.end_day
       AND lower(s.tenant_id) = 'laska'
-      AND ($8::text IS NULL OR s.store_code = $8)
+      AND nullif(btrim(s.store_code), '') IS NOT NULL AND ($8::text IS NULL OR btrim(s.store_code) = $8)
     OFFSET 0 -- Keep the indexed date-range scan independent of the scoped route joins.
   ) s
+), classified AS (
+  SELECT s.*, coalesce(s.department, a.department, '') AS sale_department,
+         substring(upper(coalesce(s.route, a.route)) from '^ПТТ[ -]*0*([0-9]{1,8})$') AS digits
+  FROM period_sales s LEFT JOIN roster a ON a.agent_key = ${laskaAgentKey('s.ta')}
+), scoped AS MATERIALIZED (
+  SELECT s.*, CASE WHEN digits IS NOT NULL THEN 'ПТТ-' || lpad(digits, greatest(2,length(digits)), '0') END AS route_code,
+         sale_date - CASE WHEN lower(sale_department) = 'каса' THEN 0 ELSE 1 END AS visit_date
+  FROM classified s
+  WHERE $1 IN ('admin','manager')
+     OR ($1 = 'supervisor' AND sale_department = ANY($3::text[]))
+     OR ($1 = 'agent' AND $2 <> '' AND ${laskaAgentKey('s.ta')} = ${laskaAgentKey('$2')})
+), eligible AS MATERIALIZED (
+  SELECT * FROM scoped
+  WHERE visit_date >= first_day AND visit_date < end_day
+    AND ($4 = '' OR sale_department = $4) AND ($5 = '' OR route_code = $5)
+), stores AS (
+  SELECT DISTINCT ON (store_code) store_code, store_name FROM eligible
+  WHERE nullif(btrim(store_name),'') IS NOT NULL
+  ORDER BY store_code, sale_date DESC, id DESC
 ), sales AS (
-  SELECT r.agent_key, r.store_code, s.year,
-         EXTRACT(week FROM s.sale_date - r.sale_date_shift)::int AS week,
-         r.seasonal,
+  SELECT s.store_code, s.year, EXTRACT(week FROM s.visit_date)::int AS week,
+         coalesce(m.seasonal,false) AS seasonal,
          CASE WHEN $8 IS NOT NULL THEN ${productGroup} END AS group_name,
          SUM(COALESCE(s.amount, 0)) AS uah,
          SUM(COALESCE(s.weight, 0)) AS kg,
          BOOL_OR(COALESCE(s.quantity, 0) > 0) AS active
-  FROM period_sales s
-  JOIN route_stores r ON s.store_code = r.store_code AND ${laskaAgentKey('s.ta')} = r.agent_key
+  FROM eligible s LEFT JOIN metadata m USING (store_code)
   CROSS JOIN product_names pn
   CROSS JOIN product_codes pc
-  WHERE s.sale_date - r.sale_date_shift >= s.first_day
-    AND s.sale_date - r.sale_date_shift < s.end_day
-    AND lower(${productGroup}) <> 'ignore'
+  WHERE lower(${productGroup}) <> 'ignore'
     AND ($6::text = '' OR ${productGroup} = $6)
-  GROUP BY 1, 2, 3, 4, 5, 6
+  GROUP BY 1, 2, 3, 4, 5
 ), totals AS (
   SELECT s.store_code AS code, s.year, s.week, s.seasonal, s.group_name,
          SUM(s.uah)::float8 AS uah, SUM(s.kg)::float8 AS kg, BOOL_OR(s.active) AS active
@@ -92,19 +106,19 @@ WITH calendar AS (
   GROUP BY 1, 2, 3, 4, 5
 )
 SELECT last_week AS "lastWeek",
+       coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM (
+         SELECT route_code AS id, route_code AS name, array_agg(DISTINCT sale_department) AS departments
+         FROM scoped WHERE visit_date >= first_day AND visit_date < end_day AND route_code IS NOT NULL
+         GROUP BY route_code
+       ) r), '[]'::jsonb) AS routes,
        COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM (
          SELECT t.*, COALESCE(NULLIF(BTRIM(s.store_name), ''), t.code) AS name,
-                BTRIM(l.locality_name) AS locality
-         FROM totals t JOIN stores s ON s.store_code = t.code
-         LEFT JOIN localities l ON l.store_code = t.code
+                BTRIM(l.locality) AS locality
+         FROM totals t LEFT JOIN stores s ON s.store_code = t.code
+         LEFT JOIN metadata l ON l.store_code = t.code
        ) r), '[]'::jsonb) AS rows
 FROM bounds`;
 }
-
-const routesSql = allowedRoutes => `
-  SELECT route_code AS id, route_code AS name, ARRAY_AGG(DISTINCT department) AS departments
-  FROM (${allowedRoutes}) scoped WHERE route_code IS NOT NULL GROUP BY route_code
-  ORDER BY substring(route_code from '[0-9]+$')::int, route_code`;
 
 const groupsSql = `
   SELECT DISTINCT BTRIM(group_name) AS name FROM public.products
@@ -113,7 +127,7 @@ const groupsSql = `
 
 export function createTerritorySalesHandler(pool, allowedRoutes) {
   const query = buildTerritorySalesSql(allowedRoutes);
-  const routesQuery = routesSql(allowedRoutes);
+
 
   return async (req, res, next) => {
     const parsed = schema.safeParse(req.query);
@@ -137,15 +151,14 @@ export function createTerritorySalesHandler(pool, allowedRoutes) {
         return res.json({ rows: report.rows });
       }
 
-      const [{ rows: routes }, { rows: groups }] = await Promise.all([
-        pool.query(routesQuery, [...scope, '', '']),
+      const [{ rows: [report] }, { rows: groups }] = await Promise.all([
+        pool.query(query, params),
         pool.query(groupsSql),
       ]);
-      if (route && !routes.some(entry => entry.id === route && (!filterDepartment || entry.departments.includes(filterDepartment)))) {
+      if (route && !report.routes.some(entry => entry.id === route && (!filterDepartment || entry.departments.includes(filterDepartment)))) {
         return res.status(403).json({ message: 'Маршрут недоступний.' });
       }
-      const { rows: [report] } = await pool.query(query, params);
-      return res.json({ ...report, routes, groups: groups.map(entry => entry.name) });
+      return res.json({ ...report, groups: groups.map(entry => entry.name) });
     } catch (error) {
       return next(error);
     }
