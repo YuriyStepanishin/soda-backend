@@ -59,6 +59,23 @@ for (const [tenant, adapter] of [['laska', laskaSalesAdapter], ['olgatorg', olga
       assert.ok(calls[0].params.includes('2026-11-01'));
     }
   });
+  test(tenant + ': calendar grouping keeps the hierarchy and distinct totals', async () => {
+    for (const [field, label, expression] of [
+      ['week', '2026-11-02', /DATE_TRUNC\('week'/],
+      ['month', '2026-11', /TO_CHAR\([^,]+, 'YYYY-MM'\)/],
+    ]) {
+      data = [aggregate(-1, null, null, 2, 1, 1),
+        aggregate(0, label, null, 2, 1, 1), aggregate(1, label, 'Brand', 2, 1, 1)];
+      calls.length = 0;
+      const res = response();
+      await adapter.report({ query: { reportBy: field + ',brand', dateFrom: '2026-11-02', dateTo: '2026-11-30' },
+        user: { role: 'admin' } }, res);
+      assert.equal(res.code, undefined);
+      assert.equal(res.body.rows[0].dimensions[field], label);
+      assert.equal(res.body.totals.stores, 1);
+      assert.match(calls[0].sql, expression);
+    }
+  });
   test(tenant + ': duplicate hierarchy fields are rejected before any query', async () => {
     calls.length = 0;
     const res = response();

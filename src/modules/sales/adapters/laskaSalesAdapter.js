@@ -182,11 +182,11 @@ const getLaskaSalesReport = async (req, res) => {
       .map((field) => field.trim())
       .filter(Boolean);
 
-    if (!reportBy.length || new Set(reportBy).size !== reportBy.length || reportBy.some((field) => !GROUP_BY_VALUES.has(field))) {
+    if (!reportBy.length || new Set(reportBy).size !== reportBy.length || reportBy.some((field) => !GROUP_BY_VALUES.has(field) && field !== 'week' && field !== 'month')) {
       return res.status(400).json({
         success: false,
         message:
-          'reportBy must contain only: group, subgroup, brand, product, store, date, department, agent',
+          'reportBy must contain only: group, subgroup, brand, product, store, date, week, month, department, agent',
       });
     }
 

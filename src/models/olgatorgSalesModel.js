@@ -751,6 +751,12 @@ const REPORT_FIELD_CONFIG = {
   date: {
     selectExpr: "TO_CHAR(sale_date::date, 'YYYY-MM-DD')",
   },
+  week: {
+    selectExpr: `TO_CHAR(DATE_TRUNC('week', sale_date::date), 'YYYY-MM-DD')`,
+  },
+  month: {
+    selectExpr: `TO_CHAR(sale_date::date, 'YYYY-MM')`,
+  },
   store: {
     selectExpr:
       "COALESCE(NULLIF(TRIM(alt_name), ''), NULLIF(TRIM(outlet_name), ''), NULLIF(TRIM(client_name), ''), 'Без ТТ')",

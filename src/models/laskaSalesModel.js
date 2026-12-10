@@ -379,6 +379,12 @@ const REPORT_FIELD_CONFIG = {
   date: {
     selectExpr: `TO_CHAR("Дата"::date, 'YYYY-MM-DD')`,
   },
+  week: {
+    selectExpr: `TO_CHAR(DATE_TRUNC('week', "Дата"::date), 'YYYY-MM-DD')`,
+  },
+  month: {
+    selectExpr: `TO_CHAR("Дата"::date, 'YYYY-MM')`,
+  },
   store: {
     selectExpr: STORE_EXPR,
   },
