@@ -33,6 +33,7 @@ const invoiceHeaders = {
   number: 'номер', amount: 'сумма документа',
 };
 const unassignedRoute = 'ПТТ не визначено';
+const isRouteHeading = text => /^ПТТ[ -]/i.test(text);
 
 // The older export groups invoices by route and store. The new one has a code
 // on the invoice row and may omit the route grouping.
@@ -41,10 +42,13 @@ export async function parseReceivables(source) {
   let route = '', store = '', totalCents = null;
   let codeColumn = -1, storeCode = null;
   let columns = legacyColumns, hasInvoiceCodes = false, firstDataRow = 13;
-  for await (const { row, rowNumber } of source) {
+  let hasRegionHeader = false;
+  const headings = [];
+  for await (const { row, rowNumber, outlineLevel } of source) {
     const text = cleanText(row[0]);
     if (rowNumber < firstDataRow) {
       const headers = row.map(textKey);
+      if (/^партнер\.б[иі]знес-рег[иі]он$/.test(headers[0])) hasRegionHeader = true;
       const invoiceCode = headers.indexOf('партнер.код');
       if (headers[0] === 'объект расчетов' && invoiceCode >= 0) {
         columns = { ...columns };
@@ -68,8 +72,23 @@ export async function parseReceivables(source) {
       continue;
     }
     if (rowNumber < firstDataRow || !text) continue;
-    if (/^ПТТ[ -]/i.test(text)) { route = text; store = ''; storeCode = null; continue; }
-    if (/^(Реализация товаров и услуг|Возврат товаров от клиента)/i.test(text)) {
+    const isInvoice = /^(Реализация товаров и услуг|Возврат товаров от клиента)/i.test(text);
+    if (hasInvoiceCodes && hasRegionHeader && outlineLevel > 0) {
+      headings.length = outlineLevel;
+      if (!isInvoice) {
+        if (!row[columns.date] && !row[columns.number]) headings[outlineLevel] = text;
+        continue;
+      }
+      store = headings[outlineLevel - 1] || '';
+      // Non-ПТТ subgroups (such as retail chains) belong to their parent route.
+      route = headings.slice(1, -1).findLast(heading => heading && isRouteHeading(heading)) || headings[1] || '';
+      storeCode = null;
+      if (outlineLevel < 3 || !headings[1] || !store) throw new Error(`Рядок ${rowNumber}: відсутня група ПТТ або ТТ`);
+    } else if (isRouteHeading(text)) {
+      route = text; store = ''; storeCode = null;
+      continue;
+    }
+    if (isInvoice) {
       try {
         if ((!route && !hasInvoiceCodes) || !store || !cleanText(row[columns.number])) throw new Error('Відсутні ПТТ, ТТ або номер');
         const days = Number(row[columns.days]);

@@ -82,7 +82,7 @@ export async function runReceivablesImport({drive, repository, pool, folders}) {
     try {
       const sourcePath = await download(drive, file, directory);
       const networksPath = await download(drive, networksFile, directory);
-      const { documents, controlBalanceCents } = await parseReceivables(laskaWorkbookRows(sourcePath));
+      const { documents, controlBalanceCents } = await parseReceivables(laskaWorkbookRows(sourcePath, { includeOutline: true }));
       const networks = readNetworks(networksPath);
       const agents = (await pool.query('SELECT ta,department,route FROM agents')).rows;
       const assigned = assignOwners(documents, agents);

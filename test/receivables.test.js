@@ -59,6 +59,32 @@ test('route matching keeps existing ownership by store code and leaves ambiguous
     ['ПТТ 01', 'Агент 1', 'Місто'], ['ПТТ 01', 'Агент 1', 'Місто'], ['ПТТ не визначено', null, null],
   ]);
 });
+test('1C outline keeps nested ПТТ branches and uses the immediate partner for each invoice', async () => {
+  const headers = ['Объект расчетов', null, null, 'Партнер.Код', 'Менеджер', null, null, 'Дата',
+    'Отгружено дней', 'Просрочка', 'Номер', 'Сумма документа'];
+  const details = ['Реализация товаров и услуг', null, null, '00-00000337', 'Менеджер', null, null,
+    '11.12.2026', null, null, 'X', 50, 50];
+  const rows = [
+    { rowNumber: 9, row: ['Партнер.Бизнес-регион'] },
+    { rowNumber: 11, row: headers },
+    { rowNumber: 12, row: ['Управлінська організація', ...Array(11).fill(null), 150] },
+    { rowNumber: 13, outlineLevel: 1, row: ['ПТТ 12 (Бар) @А8440'] },
+    { rowNumber: 14, outlineLevel: 2, row: ['ПТТ-12 (Бар, Шаргород) @Ц2025'] },
+    { rowNumber: 15, outlineLevel: 3, row: ['Перша ТТ'] },
+    { rowNumber: 16, outlineLevel: 4, row: details },
+    { rowNumber: 17, outlineLevel: 2, row: ['Назва мережі'] },
+    { rowNumber: 18, outlineLevel: 3, row: ['Друга ТТ'] },
+    { rowNumber: 19, outlineLevel: 4, row: details },
+    { rowNumber: 20, outlineLevel: 2, row: ['Третя ТТ'] },
+    { rowNumber: 21, outlineLevel: 3, row: details },
+  ];
+  const { documents } = await parseReceivables(rows);
+  assert.deepEqual(documents.map(({ route, store, sourceAgent, storeCode }) => [route, store, sourceAgent, storeCode]), [
+    ['ПТТ-12 (Бар, Шаргород) @Ц2025', 'Перша ТТ', 'Менеджер', '00-00000337'],
+    ['ПТТ 12 (Бар) @А8440', 'Друга ТТ', 'Менеджер', '00-00000337'],
+    ['ПТТ 12 (Бар) @А8440', 'Третя ТТ', 'Менеджер', '00-00000337'],
+  ]);
+});
 test('owners require dictionary match and route majority; duplicate route numbers never fan out', () => {
   const docs = [{route:'ПТТ 04 @А0016',sourceAgent:'Агент'}, {route:'ПТТ 04 @А0016',sourceAgent:'Агент'}, {route:'ПТТ 04 @А0016',sourceAgent:'Каса'}];
   const agents = [{ta:'Агент',department:'Область',route:'ПТТ-4'},{ta:'Інший',department:'Філія',route:'ПТТ-4'}];
