@@ -59,7 +59,7 @@ test('route matching keeps existing ownership by store code and leaves ambiguous
     ['ПТТ 01', 'Агент 1', 'Місто'], ['ПТТ 01', 'Агент 1', 'Місто'], ['ПТТ не визначено', null, null],
   ]);
 });
-test('1C outline keeps nested ПТТ branches and uses the immediate partner for each invoice', async () => {
+test('1C outline uses the top-level ПТТ and the immediate partner for each invoice', async () => {
   const headers = ['Объект расчетов', null, null, 'Партнер.Код', 'Менеджер', null, null, 'Дата',
     'Отгружено дней', 'Просрочка', 'Номер', 'Сумма документа'];
   const details = ['Реализация товаров и услуг', null, null, '00-00000337', 'Менеджер', null, null,
@@ -80,7 +80,7 @@ test('1C outline keeps nested ПТТ branches and uses the immediate partner for
   ];
   const { documents } = await parseReceivables(rows);
   assert.deepEqual(documents.map(({ route, store, sourceAgent, storeCode }) => [route, store, sourceAgent, storeCode]), [
-    ['ПТТ-12 (Бар, Шаргород) @Ц2025', 'Перша ТТ', 'Менеджер', '00-00000337'],
+    ['ПТТ 12 (Бар) @А8440', 'Перша ТТ', 'Менеджер', '00-00000337'],
     ['ПТТ 12 (Бар) @А8440', 'Друга ТТ', 'Менеджер', '00-00000337'],
     ['ПТТ 12 (Бар) @А8440', 'Третя ТТ', 'Менеджер', '00-00000337'],
   ]);

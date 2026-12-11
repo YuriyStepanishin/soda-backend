@@ -80,10 +80,9 @@ export async function parseReceivables(source) {
         continue;
       }
       store = headings[outlineLevel - 1] || '';
-      // Non-ПТТ subgroups (such as retail chains) belong to their parent route.
-      route = headings.slice(1, -1).findLast(heading => heading && isRouteHeading(heading)) || headings[1] || '';
+      route = headings[1] || '';
       storeCode = null;
-      if (outlineLevel < 3 || !headings[1] || !store) throw new Error(`Рядок ${rowNumber}: відсутня група ПТТ або ТТ`);
+      if (outlineLevel < 3 || !route || !store) throw new Error(`Рядок ${rowNumber}: відсутня група ПТТ або ТТ`);
     } else if (isRouteHeading(text)) {
       route = text; store = ''; storeCode = null;
       continue;
