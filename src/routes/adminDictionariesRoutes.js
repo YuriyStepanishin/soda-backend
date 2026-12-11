@@ -16,7 +16,7 @@ router.use((req, res, next) => {
 });
 const pool = getPool('laska');
 const tables = {
-  products: { table: 'products', fields: ['product_name', 'manufacturer', 'tm', 'group_name', 'subgroup', 'packaging'], required: ['product_name'] },
+  products: { table: 'products', fields: ['product_name', 'product_code', 'manufacturer', 'tm', 'group_name', 'subgroup', 'packaging'], required: ['product_name'] },
   routes: { table: 'sales_routes', fields: ['agent_name', 'route_day', 'stop_order', 'store_code', 'store_name'], required: ['agent_name', 'stop_order', 'store_name'] },
 };
 const config = (req, res) => {
@@ -85,7 +85,7 @@ function dictionaryScope(table, user, params) {
 
 router.get('/:kind/filters', handle(async (req, res) => {
   const c = config(req, res); if (!c) return;
-  const allowed = c.fields.filter(f => f !== 'product_name' && f !== 'store_name' && f !== 'stop_order' && f !== 'store_code');
+  const allowed = c.fields.filter(f => !['product_name', 'product_code', 'store_name', 'stop_order', 'store_code'].includes(f));
   const options = {};
   const params = [];
   const conditions = dictionaryScope(c.table, req.user, params);
@@ -111,7 +111,7 @@ router.get('/:kind', handle(async (req, res) => {
   if (q) {
     params.push('%' + q + '%');
     conditions.push(c.table === 'products'
-      ? '(product_name ILIKE $' + params.length + ')'
+      ? '(product_name ILIKE $' + params.length + ' OR product_code ILIKE $' + params.length + ')'
       : '(store_name ILIKE $' + params.length + ' OR agent_name ILIKE $' + params.length + ' OR store_code ILIKE $' + params.length + ')');
   }
   const empty = new Set([req.query.empty].flat());

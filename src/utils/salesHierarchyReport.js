@@ -16,13 +16,16 @@ export function shapeHierarchyReport(rows, reportBy, { includeVmd = false } = {}
     rows: rows.filter(row => Number(row.level) >= 0).map(row => {
       const level = Number(row.level);
       const dimensions = row.dimensions || {};
-      const identity = fields.slice(0, level + 1).map(field => [field, dimensions[field] ?? null]);
+      const identity = fields.slice(0, level + 1).map(field => [
+        field, row.dimensionKeys?.[field] ?? dimensions[field] ?? null,
+      ]);
       return {
         id: JSON.stringify(identity),
         label: String(row.label || 'Без назви'),
         path: row.path,
         level,
         dimensions,
+        ...(row.dimensionKeys ? { dimensionKeys: row.dimensionKeys } : {}),
         ...pickMetrics(row),
       };
     }),

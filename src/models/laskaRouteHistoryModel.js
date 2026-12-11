@@ -1,5 +1,6 @@
 
 import { ROLES } from '../constants/roles.js';
+import { productLookupCtes, productLookupJoins } from './laskaProductLookup.js';
 
 const inputError = (message) => Object.assign(new Error(message), { status: 400 });
 
@@ -8,6 +9,12 @@ const fields = {
   subgroup: ['subgroup', 'Без підгрупи'],
   tm: ['tm', 'Без ТМ'],
   packing: ['packaging', 'Без фасовки'],
+};
+
+const productField = (column) => {
+  const metadata = `CASE WHEN p.id IS NOT NULL THEN nullif(btrim(p.${column}), '')
+    ELSE nullif(btrim(s.${column}), '') END`;
+  return column === 'group_name' ? `coalesce(dc.group_name, ${metadata})` : metadata;
 };
 
 const values = (value) => (Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [])
@@ -82,7 +89,7 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
   const agents = user?.role === ROLES.AGENT ? values(user.representative) : values(query.ta || query.agent);
   const deniedAgent = user?.role === ROLES.AGENT && !agents.length;
 
-  const scopedFilters = (params, conditions, { catalog = false, agentTable = false } = {}) => {
+  const scopedFilters = (params, conditions, { catalog = false, agentTable = false, lookupProducts = false } = {}) => {
     const add = (expression, list) => {
       if (!list.length) return;
       params.push(list);
@@ -103,11 +110,14 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
       }
     }
     if (agentTable) return;
-    const prefix = catalog ? '' : 's.';
-    add(prefix + 'tm', tms);
+    const resolveField = (column) => {
+      if (catalog) return column;
+      return lookupProducts ? productField(column) : 's.' + column;
+    };
+    add(resolveField('tm'), tms);
     for (const [key, column] of [['group', 'group_name'], ['subgroup', 'subgroup'],
       ['packing', 'packaging'], ['manufacturer', 'manufacturer'], ['product', 'product_name']]) {
-      add(prefix + column, values(query[key]));
+      add(resolveField(column), values(query[key]));
     }
     if (!catalog) {
       if (query.storeCode != null) { params.push(String(query.storeCode)); conditions.push('s.store_code = $' + params.length); }
@@ -124,16 +134,20 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
   if (query.view === 'stores') {
     const params = [dateTo, dateFrom];
     const conditions = ['s.sale_date <= $1::date'];
-    scopedFilters(params, conditions);
+    const lookupProducts = !!tms.length || ['group', 'subgroup', 'packing', 'manufacturer', 'product']
+      .some((key) => values(query[key]).length);
+    scopedFilters(params, conditions, { lookupProducts });
     const filterParams = [], filterConditions = [];
     scopedFilters(filterParams, filterConditions, { agentTable: true });
     return {
       ...meta, view: 'stores',
       stores: {
         // sale_date here already contains the intentional invoice-date-minus-one-day rule.
-        sql: `SELECT s.store_code, COALESCE(MAX(NULLIF(s.store_name, '')), 'Без ТТ') AS store_name,
+        sql: `${lookupProducts ? 'WITH ' + productLookupCtes : ''}
+          SELECT s.store_code, COALESCE(MAX(NULLIF(s.store_name, '')), 'Без ТТ') AS store_name,
           BOOL_OR(s.sale_date >= $2::date) AS has_recent_sales
-          FROM public.sales_history_daily s WHERE ${conditions.join(' AND ')}
+          FROM public.sales_history_daily s ${lookupProducts ? productLookupJoins : ''}
+          WHERE ${conditions.join(' AND ')}
           GROUP BY s.store_code ORDER BY store_name, s.store_code`, params,
       },
       filters: {
@@ -146,10 +160,10 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
 
   const params = [dateFrom, dateTo];
   const conditions = ['s.sale_date BETWEEN $1::date AND $2::date'];
-  scopedFilters(params, conditions);
+  scopedFilters(params, conditions, { lookupProducts: true });
   const groupSelect = groupingFields.map((field) => {
     const [column, fallback] = fields[field];
-    return 'MAX(COALESCE(NULLIF(s.' + column + ", ''), '" + fallback + "')) AS " + '"' + field + '"';
+    return `COALESCE(MAX(${productField(column)}), '${fallback}') AS "${field}"`;
   }).join(', ');
   const catalogConditions = [], catalogParams = [];
   scopedFilters(catalogParams, catalogConditions, { catalog: true });
@@ -160,14 +174,24 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
   return {
     ...meta, view: 'details',
     details: {
-      sql: `SELECT s.store_code, COALESCE(MAX(NULLIF(s.store_name, '')), 'Без ТТ') AS store_name,
-        s.product_code, COALESCE(MAX(NULLIF(s.product_name, '')), 'Без товару') AS product,
+      sql: `WITH ${productLookupCtes}
+        SELECT s.store_code, COALESCE(MAX(NULLIF(s.store_name, '')), 'Без ТТ') AS store_name,
+        s.product_code,
+        CASE WHEN p.id IS NOT NULL THEN 'product:' || p.id::text
+             WHEN max(dc.code) IS NULL AND nullif(btrim(s.product_code), '') IS NOT NULL
+               THEN 'code:' || btrim(s.product_code)
+             ELSE 'name:' || coalesce(s.product_code, '') || ':' ||
+               coalesce(max(nullif(btrim(s.product_name), '')), '') END AS product_key,
+        COALESCE(MAX(NULLIF(btrim(p.product_name), '')),
+          MAX(NULLIF(btrim(s.product_name), '')), 'Без товару') AS product,
         to_char(date_trunc('${periodType}', s.sale_date::timestamp), 'YYYY-MM-DD') AS start_date,
         EXTRACT(${periodType === 'week' ? 'ISOYEAR' : 'YEAR'} FROM s.sale_date)::int AS year,
         EXTRACT(${periodType === 'week' ? 'WEEK' : 'MONTH'} FROM s.sale_date)::int AS period_number,
         SUM(s.quantity) AS quantity, SUM(s.amount) AS amount, SUM(s.weight) AS weight, ${groupSelect}
-        FROM public.sales_history_daily s WHERE ${conditions.join(' AND ')}
-        GROUP BY s.store_code, s.product_code,
+        FROM public.sales_history_daily s ${productLookupJoins}
+        WHERE ${conditions.join(' AND ')}
+        GROUP BY s.store_code, s.product_code, p.id,
+          CASE WHEN p.id IS NULL THEN nullif(btrim(s.product_name), '') END,
           date_trunc('${periodType}', s.sale_date::timestamp),
           EXTRACT(${periodType === 'week' ? 'ISOYEAR' : 'YEAR'} FROM s.sale_date),
           EXTRACT(${periodType === 'week' ? 'WEEK' : 'MONTH'} FROM s.sale_date)
@@ -202,7 +226,7 @@ export const getFastRouteHistory = async ({ pool, query, user }) => {
   }
   const [details, catalog] = await Promise.all([run(plan.details), run(plan.catalog)]);
   const items = details.rows.map((row) => ({
-    product: row.product, productCode: row.product_code, startDate: row.start_date,
+    product: row.product, productCode: row.product_code, productKey: row.product_key, startDate: row.start_date,
     year: row.year, periodNumber: row.period_number,
     quantity: Number(row.quantity || 0), amount: Number(row.amount || 0), weight: Number(row.weight || 0),
     ...Object.fromEntries(plan.groupingFields.map((field) => [field, row[field]])),

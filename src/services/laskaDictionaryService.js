@@ -125,6 +125,7 @@ export function parseProductDictionary(buffer) {
 
   const rows = XLSX.utils.sheet_to_json(sheet, {
     defval: '',
+    raw: false,
   });
 
   console.log(`[LASKA] Товарів у файлі: ${rows.length}`);
@@ -152,6 +153,7 @@ export function parseProductDictionary(buffer) {
 
   const products = new Map();
   const hasEquipment = headers.includes('Обладнання');
+  const codeColumn = ['Код товару', 'Код товара', 'Код'].find(column => headers.includes(column));
   const text = value => String(value ?? '').trim() || null;
 
   for (const [index, row] of rows.entries()) {
@@ -163,6 +165,7 @@ export function parseProductDictionary(buffer) {
 
     const values = {
       product_name: productName,
+      product_code: text(codeColumn ? row[codeColumn] : null),
       manufacturer: text(row['Виробник']),
       tm: text(row['ТМ']),
       group_name: text(row['Група']),
@@ -225,21 +228,44 @@ const shouldSkip = (file, previous, automated) => {
 };
 
 const upsertProducts = async (client, rows, hasEquipment) => {
+  const json = JSON.stringify(rows);
+  // A one-to-one code lets a renamed Excel row keep its dictionary ID.
+  // Repeated codes still require the exact dictionary name.
+  await client.query(`
+    WITH source AS (
+      SELECT product_name, product_code
+      FROM jsonb_to_recordset($1::jsonb) AS incoming(product_name text, product_code text)
+    ), incoming_codes AS (
+      SELECT product_code, min(product_name) AS product_name
+      FROM source WHERE product_code IS NOT NULL
+      GROUP BY product_code HAVING count(*) = 1
+    ), existing_codes AS (
+      SELECT btrim(product_code) AS code, min(id) AS id
+      FROM public.products WHERE nullif(btrim(product_code), '') IS NOT NULL
+      GROUP BY 1 HAVING count(*) = 1
+    )
+    UPDATE public.products p SET product_name = incoming.product_name
+    FROM incoming_codes incoming JOIN existing_codes existing ON existing.code = incoming.product_code
+    WHERE p.id = existing.id AND p.product_name <> incoming.product_name
+      AND NOT EXISTS (SELECT 1 FROM source WHERE source.product_name = p.product_name)
+      AND NOT EXISTS (SELECT 1 FROM public.products other WHERE other.product_name = incoming.product_name)
+  `, [json]);
   const { rows: products } = await client.query(`
     WITH source AS (
       SELECT * FROM jsonb_to_recordset($1::jsonb) AS incoming(
-        product_name text, manufacturer text, tm text, group_name text, subgroup text, packaging text, equipment text
+        product_name text, product_code text, manufacturer text, tm text, group_name text, subgroup text, packaging text, equipment text
       )
     )
-    INSERT INTO public.products AS p (product_name, manufacturer, tm, group_name, subgroup, packaging, equipment)
-    SELECT product_name, manufacturer, tm, group_name, subgroup, packaging, equipment FROM source
+    INSERT INTO public.products AS p (product_name, product_code, manufacturer, tm, group_name, subgroup, packaging, equipment)
+    SELECT product_name, product_code, manufacturer, tm, group_name, subgroup, packaging, equipment FROM source
     ON CONFLICT (product_name) DO UPDATE SET
+      product_code = COALESCE(EXCLUDED.product_code, p.product_code),
       manufacturer = EXCLUDED.manufacturer, tm = EXCLUDED.tm,
       group_name = EXCLUDED.group_name, subgroup = EXCLUDED.subgroup,
       packaging = EXCLUDED.packaging,
       equipment = CASE WHEN $2::boolean THEN EXCLUDED.equipment ELSE p.equipment END
     RETURNING id
-  `, [JSON.stringify(rows), hasEquipment]);
+  `, [json, hasEquipment]);
   return products.map(product => product.id);
 };
 
