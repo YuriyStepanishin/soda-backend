@@ -11,8 +11,11 @@ const fields = {
   packing: ['packaging', 'Без фасовки'],
 };
 
-const productField = (column) =>
-  `CASE WHEN p.id IS NOT NULL THEN nullif(btrim(p.${column}), '') ELSE nullif(btrim(s.${column}), '') END`;
+const productField = (column) => {
+  const metadata = `CASE WHEN p.id IS NOT NULL THEN nullif(btrim(p.${column}), '')
+    ELSE nullif(btrim(s.${column}), '') END`;
+  return column === 'group_name' ? `coalesce(dc.group_name, ${metadata})` : metadata;
+};
 
 const values = (value) => (Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [])
   .map((item) => String(item).trim()).filter(Boolean);
@@ -173,7 +176,13 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
     details: {
       sql: `WITH ${productLookupCtes}
         SELECT s.store_code, COALESCE(MAX(NULLIF(s.store_name, '')), 'Без ТТ') AS store_name,
-        s.product_code, COALESCE(MAX(NULLIF(btrim(p.product_name), '')),
+        s.product_code,
+        CASE WHEN p.id IS NOT NULL THEN 'product:' || p.id::text
+             WHEN max(dc.code) IS NULL AND nullif(btrim(s.product_code), '') IS NOT NULL
+               THEN 'code:' || btrim(s.product_code)
+             ELSE 'name:' || coalesce(s.product_code, '') || ':' ||
+               coalesce(max(nullif(btrim(s.product_name), '')), '') END AS product_key,
+        COALESCE(MAX(NULLIF(btrim(p.product_name), '')),
           MAX(NULLIF(btrim(s.product_name), '')), 'Без товару') AS product,
         to_char(date_trunc('${periodType}', s.sale_date::timestamp), 'YYYY-MM-DD') AS start_date,
         EXTRACT(${periodType === 'week' ? 'ISOYEAR' : 'YEAR'} FROM s.sale_date)::int AS year,
@@ -217,7 +226,7 @@ export const getFastRouteHistory = async ({ pool, query, user }) => {
   }
   const [details, catalog] = await Promise.all([run(plan.details), run(plan.catalog)]);
   const items = details.rows.map((row) => ({
-    product: row.product, productCode: row.product_code, startDate: row.start_date,
+    product: row.product, productCode: row.product_code, productKey: row.product_key, startDate: row.start_date,
     year: row.year, periodNumber: row.period_number,
     quantity: Number(row.quantity || 0), amount: Number(row.amount || 0), weight: Number(row.weight || 0),
     ...Object.fromEntries(plan.groupingFields.map((field) => [field, row[field]])),

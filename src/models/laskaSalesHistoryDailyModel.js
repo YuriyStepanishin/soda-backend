@@ -168,7 +168,7 @@ export const refreshSalesHistoryDaily = async ({
                  MAX(NULLIF(TRIM(s.product_name), '')), 'Без товару') AS product_name,
         MAX(NULLIF(TRIM(p.manufacturer), '')) AS manufacturer,
         MAX(NULLIF(TRIM(p.tm), '')) AS tm,
-        MAX(NULLIF(TRIM(p.group_name), '')) AS group_name,
+        MAX(COALESCE(dc.group_name, NULLIF(TRIM(p.group_name), ''))) AS group_name,
         MAX(NULLIF(TRIM(p.subgroup), '')) AS subgroup,
         MAX(NULLIF(TRIM(p.packaging::text), '')) AS packaging,
         SUM(COALESCE(s.quantity, 0)) AS quantity,

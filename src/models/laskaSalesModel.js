@@ -2,8 +2,12 @@ import { getPool } from '../db/index.js';
 import { vmdAggregate } from '../utils/reportVmd.js';
 import { buildDailySalesQuery } from '../utils/dailySalesQuery.js';
 import { ROLES } from '../constants/roles.js';
+import { laskaSalesSource } from './laskaSalesSource.js';
+import { productLookupCtes, productLookupJoins, salesProductGroup } from './laskaProductLookup.js';
 
 const laskaPool = getPool('laska');
+
+const querySalesSource = (sql, params) => laskaPool.query(laskaSalesSource + '\n' + sql, params);
 
 const missingAssignment = Symbol('missingAssignment');
 
@@ -21,6 +25,14 @@ const HISTORY_GROUP_EXPRESSIONS = {
 };
 
 const PRODUCT_EXPR = `COALESCE(NULLIF(TRIM("Наименование товара"), ''), 'Без товару')`;
+const STORE_CODE = `NULLIF(BTRIM("Код ТТ"), '')`;
+const PRODUCT_CODE = `NULLIF(BTRIM("Код товара"), '')`;
+const STORE_KEY = `COALESCE('code:' || ${STORE_CODE}, 'name:' || ${STORE_EXPR})`;
+const PRODUCT_KEY = `COALESCE('code:' || ${PRODUCT_CODE}, 'name:' || ${PRODUCT_EXPR})`;
+const identityFilters = {
+  store: { key: STORE_KEY, name: 'BTRIM("ТТ")' },
+  product: { key: PRODUCT_KEY, name: 'BTRIM("Наименование товара")' },
+};
 
 const numericValue = (column) => `NULLIF(
   REPLACE(
@@ -118,8 +130,8 @@ export const buildLaskaWhere = (query = {}) => {
 
   const addValueFilter = (key, expression) => {
     let raw = query[key];
-    // JSON arrays preserve commas in outlet names. Keep legacy CSV support.
-    if (key === 'store' && typeof raw === 'string' && raw.startsWith('["')) {
+    // JSON arrays preserve commas in labels. Keep legacy CSV support.
+    if (Object.hasOwn(identityFilters, key) && typeof raw === 'string' && raw.startsWith('[')) {
       raw = JSON.parse(raw);
       if (!Array.isArray(raw) || !raw.every((name) => typeof name === 'string' && name.trim())) {
         throw new Error('Invalid store filter');
@@ -128,6 +140,20 @@ export const buildLaskaWhere = (query = {}) => {
     const values = normalizeFilterValues(raw);
     if (!values.length) return;
 
+    if (Object.hasOwn(identityFilters, key)) {
+      const identities = values.filter(value => /^(?:code|name):/.test(value));
+      if (identities.length) {
+        const names = values.filter(value => !identities.includes(value));
+        params.push(identities);
+        const alternatives = [`${identityFilters[key].key} = ANY($${params.length}::text[])`];
+        if (names.length) {
+          params.push(names);
+          alternatives.push(`${identityFilters[key].name} = ANY($${params.length}::text[])`);
+        }
+        conditions.push(`(${alternatives.join(' OR ')})`);
+        return;
+      }
+    }
     if (values.length === 1) {
       add(`${expression} = ?`, values[0]);
       return;
@@ -170,7 +196,7 @@ export const buildLaskaWhere = (query = {}) => {
 export const queryRows = async (sql, query = {}) => {
   const filter = buildLaskaWhere(query);
 
-  const result = await laskaPool.query(
+  const result = await querySalesSource(
     sql.replace('__WHERE__', filter.where),
     filter.params,
   );
@@ -183,15 +209,15 @@ export const getSales = async ({ query, limit, offset }) => {
   const limitParam = filter.params.length + 1;
   const offsetParam = filter.params.length + 2;
 
-  const countResult = await laskaPool.query(
-    `SELECT COUNT(*)::int AS total FROM public.sales_laska ${filter.where}`,
+  const countResult = await querySalesSource(
+    `SELECT COUNT(*)::int AS total FROM sales_laska ${filter.where}`,
     filter.params,
   );
 
   const total = countResult.rows[0]?.total ?? 0;
 
-  const result = await laskaPool.query(
-    `SELECT * FROM public.sales_laska ${filter.where} ORDER BY "Дата" DESC, "ТА", "ТТ" LIMIT $${limitParam} OFFSET $${offsetParam}`,
+  const result = await querySalesSource(
+    `SELECT * FROM sales_laska ${filter.where} ORDER BY "Дата" DESC, "ТА", "ТТ" LIMIT $${limitParam} OFFSET $${offsetParam}`,
     [...filter.params, limit, offset],
   );
 
@@ -205,12 +231,12 @@ export const getSummary = async (query) => {
       SELECT
         ${BRAND_EXPR} AS tm,
         COALESCE(NULLIF(TRIM("Група"), ''), 'Без групи') AS "group",
-        COUNT(DISTINCT ${STORE_EXPR})::int AS stores,
+        COUNT(DISTINCT ${STORE_KEY})::int AS stores,
         ROUND(COALESCE(SUM(${numericValue('"Шт"')}), 0)::numeric, 2) AS quantity,
         ROUND(COALESCE(SUM(${numericValue('"Вес"')}), 0)::numeric, 2) AS weight,
         COUNT(*)::int AS sku,
         ROUND(COALESCE(SUM(${numericValue('"Сумма"')}), 0)::numeric, 2) AS amount
-      FROM public.sales_laska
+      FROM sales_laska
       __WHERE__
       GROUP BY ${BRAND_EXPR}, COALESCE(NULLIF(TRIM("Група"), ''), 'Без групи')
       ORDER BY amount DESC
@@ -220,12 +246,12 @@ export const getSummary = async (query) => {
     queryRows(
       `
       SELECT
-        COUNT(DISTINCT ${STORE_EXPR})::int AS stores,
+        COUNT(DISTINCT ${STORE_KEY})::int AS stores,
         ROUND(COALESCE(SUM(${numericValue('"Шт"')}), 0)::numeric, 2) AS quantity,
         ROUND(COALESCE(SUM(${numericValue('"Вес"')}), 0)::numeric, 2) AS weight,
         COUNT(*)::int AS sku,
         ROUND(COALESCE(SUM(${numericValue('"Сумма"')}), 0)::numeric, 2) AS amount
-      FROM public.sales_laska
+      FROM sales_laska
       __WHERE__
     `,
       query,
@@ -238,14 +264,15 @@ export const getStores = async (query) =>
   queryRows(
     `
   SELECT
-    ${STORE_EXPR} AS name,
+    MAX(${STORE_EXPR}) AS name,
+    MAX(${STORE_CODE}) AS code,
     ROUND(COALESCE(SUM(${numericValue('"Сумма"')}), 0)::numeric, 2) AS sum,
     ROUND(COALESCE(SUM(${numericValue('"Шт"')}), 0)::numeric, 2) AS quantity,
     ROUND(COALESCE(SUM(${numericValue('"Вес"')}), 0)::numeric, 2) AS weight,
     COUNT(*)::int AS sku
-  FROM public.sales_laska
+  FROM sales_laska
   __WHERE__
-  GROUP BY ${STORE_EXPR}
+  GROUP BY ${STORE_KEY}
   ORDER BY sum DESC
 `,
     query,
@@ -255,12 +282,13 @@ export const getProducts = async (query) =>
   queryRows(
     `
   SELECT
-    ${PRODUCT_EXPR} AS name,
+    MAX(${PRODUCT_EXPR}) AS name,
+    MAX(${PRODUCT_CODE}) AS code,
     ROUND(COALESCE(SUM(${numericValue('"Шт"')}), 0)::numeric, 2) AS quantity,
     ROUND(COALESCE(SUM(${numericValue('"Сумма"')}), 0)::numeric, 2) AS amount
-  FROM public.sales_laska
+  FROM sales_laska
   __WHERE__
-  GROUP BY ${PRODUCT_EXPR}
+  GROUP BY ${PRODUCT_KEY}
   ORDER BY amount DESC
 `,
     query,
@@ -277,8 +305,8 @@ export const getHierarchy = async (query) =>
     ROUND(COALESCE(SUM(${numericValue('"Вес"')}), 0)::numeric, 2) AS weight,
     ROUND(COALESCE(SUM(${numericValue('"Сумма"')}), 0)::numeric, 2) AS amount,
     COUNT(*)::int AS sku,
-    COUNT(DISTINCT ${STORE_EXPR})::int AS stores
-  FROM public.sales_laska
+    COUNT(DISTINCT ${STORE_KEY})::int AS stores
+  FROM sales_laska
   __WHERE__
   GROUP BY
     COALESCE(NULLIF(TRIM("Група"), ''), 'Без групи'),
@@ -291,7 +319,9 @@ export const getHierarchy = async (query) =>
 
 const DRILLDOWN_CONFIG = {
   store: {
-    selectExpr: `COALESCE(NULLIF(TRIM("ТТ"), ''), 'Без ТТ')`,
+    selectExpr: STORE_EXPR,
+    keyExpr: STORE_KEY,
+    codeExpr: STORE_CODE,
     responseField: 'store',
     orderBy: 'group_value DESC',
   },
@@ -306,7 +336,9 @@ const DRILLDOWN_CONFIG = {
     orderBy: 'group_value DESC',
   },
   product: {
-    selectExpr: `COALESCE(NULLIF(TRIM("Наименование товара"), ''), 'Без товару')`,
+    selectExpr: PRODUCT_EXPR,
+    keyExpr: PRODUCT_KEY,
+    codeExpr: PRODUCT_CODE,
     responseField: 'product',
     orderBy: 'group_value DESC',
   },
@@ -331,11 +363,12 @@ export const getSalesDrilldown = async (groupBy, query) => {
 
   const filter = buildLaskaWhere(query);
 
-  const result = await laskaPool.query(
+  const result = await querySalesSource(
     `
     SELECT
-      ${config.selectExpr} AS group_value,
-      COUNT(DISTINCT NULLIF(TRIM("ТТ"), ''))::int AS stores,
+      ${config.keyExpr ? `MAX(${config.selectExpr})` : config.selectExpr} AS group_value,
+      ${config.codeExpr ? `MAX(${config.codeExpr}) AS code,` : ''}
+      COUNT(DISTINCT ${STORE_KEY})::int AS stores,
       ROUND(COALESCE(SUM(${numericValue('"Шт"')}), 0)::numeric, 2) AS quantity,
       ROUND(COALESCE(SUM(${numericValue('"Вес"')}), 0)::numeric, 2) AS weight,
       COUNT(*)::int AS sku,
@@ -344,9 +377,9 @@ export const getSalesDrilldown = async (groupBy, query) => {
         COALESCE(AVG(NULLIF(${numericValue('"Цена"')}, 0)), 0)::numeric,
         2
       ) AS "averagePrice"
-    FROM public.sales_laska
+    FROM sales_laska
     ${filter.where}
-    GROUP BY ${config.selectExpr}
+    GROUP BY ${config.keyExpr ?? config.selectExpr}
     ORDER BY ${config.orderBy}
     `,
     filter.params,
@@ -354,6 +387,7 @@ export const getSalesDrilldown = async (groupBy, query) => {
 
   return result.rows.map((row) => ({
     [config.responseField]: row.group_value,
+    ...(config.codeExpr ? { code: row.code } : {}),
     stores: row.stores,
     quantity: row.quantity,
     weight: row.weight,
@@ -375,6 +409,7 @@ const REPORT_FIELD_CONFIG = {
   },
   product: {
     selectExpr: PRODUCT_EXPR,
+    keyExpr: PRODUCT_KEY,
   },
   date: {
     selectExpr: `TO_CHAR("Дата"::date, 'YYYY-MM-DD')`,
@@ -387,6 +422,7 @@ const REPORT_FIELD_CONFIG = {
   },
   store: {
     selectExpr: STORE_EXPR,
+    keyExpr: STORE_KEY,
   },
   department: {
     selectExpr: `COALESCE(NULLIF(TRIM("Відділ"), ''), 'Без відділу')`,
@@ -400,16 +436,21 @@ export const getSalesReportRows = async (groupBy, query, includeVmd = false) => 
   const fields = groupBy.filter((field) => REPORT_FIELD_CONFIG[field]);
   const effectiveFields = fields.length ? fields : ['brand'];
   const filter = buildLaskaWhere(query);
-  const expressions = effectiveFields.map(
-    (field) => REPORT_FIELD_CONFIG[field].selectExpr,
-  );
+  const dimensionsConfig = effectiveFields.map(field => REPORT_FIELD_CONFIG[field]);
+  const expressions = dimensionsConfig.map(({ keyExpr, selectExpr }) => keyExpr ?? selectExpr);
 
   const dimensionSelect = expressions
     .map((expression, index) => {
-      const groupingExpression = expressions[index];
-      return `CASE WHEN GROUPING(${groupingExpression}) = 0 THEN ${expression} ELSE NULL END AS dimension_${index}`;
+      const { keyExpr, selectExpr } = dimensionsConfig[index];
+      const label = keyExpr ? `MAX(${selectExpr})` : expression;
+      return `CASE WHEN GROUPING(${expression}) = 0 THEN ${label} ELSE NULL END AS dimension_${index}`;
     })
     .join(',\n      ');
+  const dimensionKeys = expressions.flatMap((expression, index) =>
+    dimensionsConfig[index].keyExpr
+      ? [`CASE WHEN GROUPING(${expression}) = 0 THEN ${expression} ELSE NULL END AS dimension_key_${index}`]
+      : [],
+  );
   const groupingSetsSql = expressions
     .map((_, index) => `(${expressions.slice(0, index + 1).join(', ')})`)
     .join(', ');
@@ -420,18 +461,19 @@ export const getSalesReportRows = async (groupBy, query, includeVmd = false) => 
     .map((expression) => `GROUPING(${expression})`)
     .join(' + ')})) - 1`;
 
-  const result = await laskaPool.query(
+  const result = await querySalesSource(
     `
     SELECT
       ${dimensionSelect},
+      ${dimensionKeys.length ? dimensionKeys.join(',\n      ') + ',' : ''}
       ${groupingLevelSql} AS level,
-      COUNT(DISTINCT ${STORE_EXPR})::int AS stores,
+      COUNT(DISTINCT ${STORE_KEY})::int AS stores,
       ROUND(COALESCE(SUM(${numericValue('"Шт"')}), 0)::numeric, 2) AS quantity,
       ROUND(COALESCE(SUM(${numericValue('"Вес"')}), 0)::numeric, 2) AS weight,
-      COUNT(DISTINCT NULLIF(TRIM("Наименование товара"), ''))::int AS sku,
+      COUNT(DISTINCT ${PRODUCT_KEY})::int AS sku,
       ROUND(COALESCE(SUM(${numericValue('"Сумма"')}), 0)::numeric, 2) AS amount
     ${includeVmd ? ', ' + vmdAggregate('"Цена"', '"Цена закупки"', '"Шт"') : ''}
-    FROM public.sales_laska
+    FROM sales_laska
     ${filter.where}
     GROUP BY GROUPING SETS ((), ${groupingSetsSql})
     ORDER BY ${orderBySql} NULLS FIRST
@@ -449,6 +491,11 @@ export const getSalesReportRows = async (groupBy, query, includeVmd = false) => 
 
     return {
       dimensions,
+      ...(dimensionKeys.length ? {
+        dimensionKeys: Object.fromEntries(effectiveFields.flatMap((field, index) =>
+          dimensionsConfig[index].keyExpr ? [[field, row[`dimension_key_${index}`]]] : [],
+        )),
+      } : {}),
       label:
         row[`dimension_${row.level}`] ||
         effectiveFields
@@ -480,17 +527,17 @@ const buildDailySource = (query, requiredColumns = '') => {
   const referenced = filter.where + requiredColumns;
   const columns = {
     'Дата': DAILY_DATE, 'ТА': 's.ta', 'Код ТТ': 's.store_code',
+    'Код товара': 's.product_code',
     'ТТ': 's.store_name', 'Наименование товара': 's.product_name',
     'Вес': 's.weight', 'Відділ': 'a.department', 'Маршрут': 'a.route',
-    'Виробник': 'p.manufacturer', 'ТМ': 'p.tm', 'Група': 'p.group_name', 'Підгрупа': 'p.subgroup',
+    'Виробник': 'p.manufacturer', 'ТМ': 'p.tm', 'Група': salesProductGroup, 'Підгрупа': 'p.subgroup',
   };
   const translate = (sql) => sql.replace(/"([^"\n]+)"/g, (match, column) => columns[column] || match);
   let table = 'public.sales s';
   // The agent dictionary defines the Cash department, even without a UI filter.
   table += ' LEFT JOIN public.agents a ON TRIM(s.ta) = TRIM(a.ta)';
-  if (/"(?:Виробник|ТМ|Група|Підгрупа)"/.test(referenced)) {
-    table += ' LEFT JOIN public.products p ON TRIM(s.product_name) = TRIM(p.product_name)';
-  }
+  const lookupProducts = /"(?:Виробник|ТМ|Група|Підгрупа)"/.test(referenced);
+  if (lookupProducts) table += productLookupJoins;
   // Coarse source-date bounds preserve the sale_date index scan. The translated
   // predicates below apply the exact operational date, including Cash exceptions.
   const bounds = [];
@@ -503,13 +550,14 @@ const buildDailySource = (query, requiredColumns = '') => {
     bounds.push(`s.sale_date <= $${filter.params.length}::date + 1`);
   }
   const conditions = [translate(filter.where).replace(/^WHERE\s+/, ''), ...bounds].filter(Boolean);
-  return { table, where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params: filter.params, column: translate(requiredColumns) };
+  return { table, lookupProducts, where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params: filter.params, column: translate(requiredColumns) };
 };
 
 export const getSalesByDays = async (query) => {
   const filter = buildDailySource(query);
   const result = await laskaPool.query(buildDailySalesQuery({
     table: filter.table,
+    sourceCtes: filter.lookupProducts ? productLookupCtes : undefined,
     date: DAILY_DATE,
     store: `COALESCE('code:' || NULLIF(TRIM(s.store_code), ''), 'name:' || COALESCE(NULLIF(TRIM(s.store_name), ''), 'Без ТТ'))`,
     amount: 's.amount',
@@ -528,7 +576,8 @@ export const getSalesByDaysFilters = async (req) => {
     delete query[ownFilter];
     const filter = buildDailySource(getEffectiveQuery({ query, user: req.user }), column);
     const result = await laskaPool.query(
-      `SELECT DISTINCT ${filter.column} AS value FROM ${filter.table} ${filter.where} ORDER BY value`, filter.params,
+      `${filter.lookupProducts ? `WITH ${productLookupCtes}` : ''}
+       SELECT DISTINCT ${filter.column} AS value FROM ${filter.table} ${filter.where} ORDER BY value`, filter.params,
     );
     return [key, result.rows.map(row => row.value).filter(Boolean)];
   }));
@@ -1079,24 +1128,39 @@ export const getFilters = async (query, user) => {
   if (user?.role === ROLES.ADMIN && Object.keys(query).every(key => ['dateFrom', 'dateTo'].includes(key))) {
     const filter = buildLaskaWhere(query);
     const aggregate = queries.map(([key, column]) => `array_agg(DISTINCT ${column} ORDER BY ${column}) AS ${key}`).join(', ');
-    const result = await laskaPool.query(`SELECT ${aggregate} FROM public.sales_laska ${filter.where}`, filter.params);
+    const result = await querySalesSource(`SELECT ${aggregate} FROM sales_laska ${filter.where}`, filter.params);
     return Object.fromEntries(queries.map(([key]) => [key, (result.rows[0]?.[key] || []).filter(Boolean)]));
   }
   const results = await Promise.all(
     queries.map(([key, column]) => {
       const filter = buildLaskaWhere(buildFilterFor(key));
-      return laskaPool.query(
-        `SELECT DISTINCT ${column} AS value FROM public.sales_laska ${filter.where} ORDER BY value`,
+      return querySalesSource(
+        `SELECT DISTINCT ${column} AS value FROM sales_laska ${filter.where} ORDER BY value`,
         filter.params,
       );
     }),
   );
-  return Object.fromEntries(
+  const options = Object.fromEntries(
     queries.map(([key], index) => [
       key,
       results[index].rows.map((row) => row.value).filter(Boolean),
     ]),
   );
+  if (query.identities !== 'codes') return options;
+  const identityOptions = await Promise.all(
+    [['stores', STORE_KEY, STORE_EXPR, STORE_CODE], ['products', PRODUCT_KEY, PRODUCT_EXPR, PRODUCT_CODE]]
+      .map(async ([field, key, name, code]) => {
+        const filter = buildLaskaWhere(buildFilterFor(field));
+        const { rows } = await querySalesSource(`
+          SELECT ${key} AS value,
+                 concat_ws(' · ', MAX(${name}), MAX(${code})) AS label
+          FROM sales_laska ${filter.where}
+          GROUP BY ${key}
+          ORDER BY label, value`, filter.params);
+        return [field, rows];
+      }),
+  );
+  return { ...options, identityOptions: Object.fromEntries(identityOptions) };
 };
 
 export {

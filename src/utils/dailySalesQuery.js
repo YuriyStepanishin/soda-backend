@@ -1,6 +1,6 @@
 // Expressions are supplied only by the two internal sales adapters.
-export const buildDailySalesQuery = ({ table, date, store, amount, weight, where = '' }) => `
-  WITH daily_store AS (
+export const buildDailySalesQuery = ({ table, date, store, amount, weight, where = '', sourceCtes }) => `
+  WITH ${sourceCtes ? sourceCtes + ',' : ''} daily_store AS (
     SELECT ${date} AS sale_date, ${store} AS store_key,
            SUM(${amount}) AS store_amount,
            SUM(${weight}) AS store_weight

@@ -7,6 +7,7 @@ import { authorize } from '../middleware/authorize.js';
 import { resolveSalesTenant, validateSalesTenantHeader } from '../middleware/tenant.js';
 import { laskaAgentKey } from '../utils/laskaAgentKey.js';
 import { equipmentScope } from '../utils/laskaEquipmentScope.js';
+import { productLookupCtes, productLookupJoins, salesProductGroup } from '../models/laskaProductLookup.js';
 
 const router = Router();
 const pool = getPool('laska');
@@ -32,7 +33,7 @@ const allowedRoutes = `
       )))`;
 
 export const calendarRouteSql = `
-  WITH agent_names AS MATERIALIZED (
+  WITH ${productLookupCtes}, agent_names AS MATERIALIZED (
     SELECT a.ta AS name FROM public.agents a WHERE ${laskaAgentKey('a.ta')} = $4
     UNION
     SELECT r.agent_name AS name FROM public.sales_routes r
@@ -55,20 +56,17 @@ export const calendarRouteSql = `
       AND ($1 <> 'supervisor' OR d.department = ANY($3::text[]))
       AND ($1 <> 'agent' OR d.agent = $2)
     GROUP BY d.store_code
-  ), product_groups AS (
-    SELECT btrim(product_name) AS name, max(nullif(btrim(group_name), '')) AS group_name
-    FROM public.products GROUP BY 1
   ), amounts AS (
     SELECT s.store_code,
-           COALESCE(p.group_name, nullif(btrim(s.product_group_name), ''), 'Без групи') AS name,
+           ${salesProductGroup} AS name,
            sum(COALESCE(s.amount, 0)) / 10 AS average
     FROM public.sales s
     JOIN points r ON r.store_code = s.store_code
-    LEFT JOIN product_groups p ON p.name = btrim(s.product_name)
+    ${productLookupJoins}
     WHERE s.sale_date >= date_trunc('week', $6::date)::date - 70
       AND s.sale_date < date_trunc('week', $6::date)::date
       AND s.ta = ANY(ARRAY(SELECT name FROM agent_names))
-      AND lower(COALESCE(p.group_name, nullif(btrim(s.product_group_name), ''), '')) <> 'ignore'
+      AND lower(${salesProductGroup}) <> 'ignore'
     GROUP BY s.store_code, 2
   ), average_by_store AS (
     SELECT store_code, sum(average)::float8 AS average,

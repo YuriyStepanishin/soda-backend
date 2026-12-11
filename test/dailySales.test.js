@@ -58,7 +58,8 @@ test('one aggregate query to the selected pool; LASKA uses agent departments for
   assert.match(calls[0].sql, /SUM\(COALESCE\(s\.weight, 0\)\) AS store_weight/);
   assert.doesNotMatch(calls[0].sql, /s\.quantity[^\n]*\*[^\n]*s\.weight/);
   assert.match(calls[1].sql, /SUM\(COALESCE\(qty, 0\) \* COALESCE\(weight, 0\)\) AS store_weight/);
-  assert.match(calls[0].sql, /COALESCE\(p\.group_name, ''\).*<> 'IGNORE'/);
+  assert.match(calls[0].sql, /dc\.code = btrim\(s\.product_code\)/);
+  assert.match(calls[0].sql, /coalesce\(dc\.group_name,.*<> 'IGNORE'/);
   assert.match(calls[0].sql, /THEN s\.sale_date ELSE s\.sale_date - 1 END/);
   assert.doesNotMatch(calls[1].sql, /CASE WHEN|sale_date - 1/);
 });

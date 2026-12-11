@@ -7,6 +7,7 @@ import { authorize } from '../middleware/authorize.js';
 import { resolveSalesTenant, validateSalesTenantHeader } from '../middleware/tenant.js';
 import { laskaAgentKey } from '../utils/laskaAgentKey.js';
 import { createTerritorySalesHandler } from './laskaTerritorySales.js';
+import { productLookupCtes, productLookupJoins, salesProductGroup } from '../models/laskaProductLookup.js';
 
 const router = Router();
 const pool = getPool('laska');
@@ -39,9 +40,9 @@ WHERE ${tenantCondition}
 const allowed = scopedRoutes("upper(r.tenant_id) = 'LASKA'");
 export const allowedTerritory = scopedRoutes("upper(r.tenant_id) = 'LASKA'", true);
 
-const productGroup = "COALESCE(c.grp,n.grp,nullif(btrim(s.product_group_name),''),'Без групи')";
+const productGroup = salesProductGroup;
 const routeSalesCtes = (byGroup) => `
-WITH routes AS MATERIALIZED (${allowed}),
+WITH ${productLookupCtes}, routes AS MATERIALIZED (${allowed}),
 points AS MATERIALIZED (
  SELECT DISTINCT ON (agent_key,store_code,day)
  agent_key,agent_name,department,store_code,store_name,locality_name,is_seasonal,stop_order,day
@@ -49,8 +50,6 @@ points AS MATERIALIZED (
  WHERE day = ANY(${days}) ${byGroup ? 'AND store_code = $8' : ''}
  ORDER BY agent_key,store_code,day,(is_seasonal IS TRUE),stop_order NULLS LAST,updated_at DESC NULLS LAST,id DESC
 ), keys AS (SELECT DISTINCT agent_key,store_code FROM points),
-codes AS (SELECT btrim(product_code) AS code,max(nullif(btrim(group_name),'')) AS grp FROM public.products WHERE nullif(btrim(product_code),'') IS NOT NULL GROUP BY 1),
-names AS (SELECT btrim(product_name) AS name,max(nullif(btrim(group_name),'')) AS grp FROM public.products GROUP BY 1),
 bounds AS (SELECT date_trunc('week',now() AT TIME ZONE 'Europe/Kyiv')::date AS current_week, (now() AT TIME ZONE 'Europe/Kyiv')::date AS today),
 sales AS (
  SELECT k.agent_key,s.store_code,s.sale_date-1 AS dt,
@@ -58,8 +57,7 @@ sales AS (
  sum(CASE WHEN $7='kg' THEN coalesce(s.weight,0) ELSE coalesce(s.amount,0) END) AS amount
  FROM public.sales s JOIN keys k ON k.store_code=s.store_code AND k.agent_key=${laskaAgentKey('s.ta')}
  CROSS JOIN bounds b
- LEFT JOIN codes c ON c.code=btrim(s.product_code)
- LEFT JOIN names n ON n.name=btrim(s.product_name)
+ ${productLookupJoins}
  WHERE lower(s.tenant_id)='laska' AND s.sale_date>=b.current_week-69 AND s.sale_date<=b.today+1
  AND lower(${productGroup})<>'ignore'
  AND ($6='' OR ${productGroup}=$6)

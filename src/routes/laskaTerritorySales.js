@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ROLES } from '../constants/roles.js';
 import { laskaAgentKey } from '../utils/laskaAgentKey.js';
+import { productLookupCtes, productLookupJoins, salesProductGroup } from '../models/laskaProductLookup.js';
 
 const scopeValue = z.string().trim().max(200).default('');
 const schema = z.object({
@@ -12,11 +13,11 @@ const schema = z.object({
 });
 
 const periodWeeks = { '4': 4, '13': 13, ytd: 52 };
-const productGroup = "COALESCE(pn.groups ->> BTRIM(s.product_name), pc.groups ->> BTRIM(s.product_code), NULLIF(BTRIM(s.product_group_name), ''), 'Без групи')";
+const productGroup = salesProductGroup;
 
 export function buildTerritorySalesSql(allowedRoutes) {
   return `
-WITH calendar AS (
+WITH ${productLookupCtes}, calendar AS (
   SELECT DATE_TRUNC('week', NOW() AT TIME ZONE 'Europe/Kyiv')::date AS current_week
 ), bounds AS (
   SELECT GREATEST(0, LEAST(52, (current_week - DATE '2025-12-29') / 7)) AS last_week
@@ -42,17 +43,6 @@ WITH calendar AS (
   SELECT ${laskaAgentKey('ta')} AS agent_key,
          min(nullif(btrim(department), '')) AS department, min(nullif(btrim(route), '')) AS route
   FROM public.agents GROUP BY 1
-), product_codes AS MATERIALIZED (
-  -- One dictionary lookup per sale; avoid looping over both product catalogs for each sale.
-  SELECT jsonb_object_agg(code, name) AS groups FROM (
-    SELECT BTRIM(product_code) AS code, MAX(NULLIF(BTRIM(group_name), '')) AS name
-    FROM public.products WHERE NULLIF(BTRIM(product_code), '') IS NOT NULL GROUP BY 1
-  ) lookup
-), product_names AS MATERIALIZED (
-  SELECT jsonb_object_agg(product_name, name) AS groups FROM (
-    SELECT BTRIM(product_name) AS product_name, MAX(NULLIF(BTRIM(group_name), '')) AS name
-    FROM public.products WHERE NULLIF(BTRIM(product_name), '') IS NOT NULL GROUP BY 1
-  ) lookup
 ), period_sales AS MATERIALIZED (
   -- Search each bounded date range once with the sales date index, independently of store estimates.
   SELECT p.year, p.first_day, p.end_day, s.*
@@ -94,8 +84,7 @@ WITH calendar AS (
          SUM(COALESCE(s.weight, 0)) AS kg,
          BOOL_OR(COALESCE(s.quantity, 0) > 0) AS active
   FROM eligible s LEFT JOIN metadata m USING (store_code)
-  CROSS JOIN product_names pn
-  CROSS JOIN product_codes pc
+  ${productLookupJoins}
   WHERE lower(${productGroup}) <> 'ignore'
     AND ($6::text = '' OR ${productGroup} = $6)
   GROUP BY 1, 2, 3, 4, 5
