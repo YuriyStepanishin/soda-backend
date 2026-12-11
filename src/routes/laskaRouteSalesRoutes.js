@@ -119,9 +119,11 @@ router.get(['/', '/groups'], authorize(ROLES.ADMIN,ROLES.MANAGER,ROLES.SUPERVISO
    const {rows:[details]}=await pool.query(routeSalesGroupSql,[...params,store,day]);
    return res.json(details);
   }
-  const {rows:groups}=await pool.query("SELECT DISTINCT btrim(group_name) AS name FROM public.products WHERE nullif(btrim(group_name),'') IS NOT NULL AND lower(btrim(group_name))<>'ignore' UNION SELECT 'Без групи' ORDER BY 1");
-  const {rows:period}=await pool.query("SELECT date_trunc('week',now() AT TIME ZONE 'Europe/Kyiv')::date::text AS current_week");
-  const rows=selected?(await pool.query(routeSalesSql,params)).rows:[];
+  const [{rows:groups},{rows:period},{rows}]=await Promise.all([
+    pool.query("SELECT DISTINCT btrim(group_name) AS name FROM public.products WHERE nullif(btrim(group_name),'') IS NOT NULL AND lower(btrim(group_name))<>'ignore' UNION SELECT 'Без групи' ORDER BY 1"),
+    pool.query("SELECT date_trunc('week',now() AT TIME ZONE 'Europe/Kyiv')::date::text AS current_week"),
+    selected ? pool.query(routeSalesSql,params) : Promise.resolve({rows:[]}),
+  ]);
   return res.json({agents,groups:groups.map(g=>g.name),selectedAgent:selected,metric,currentWeek:period[0].current_week,rows});
  } catch(error){return next(error);}
 });
