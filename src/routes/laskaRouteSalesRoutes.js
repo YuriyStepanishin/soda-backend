@@ -98,6 +98,29 @@ router.use(validateSalesTenantHeader, authenticate, resolveSalesTenant(), (req,r
  if(req.salesTenant !== 'laska') return res.status(403).json({message:'Звіт доступний для ЛАСКА.'});
  res.set('Cache-Control','no-store'); return next();
 });
+// Load small permission-scoped filter lists without scanning the sales history.
+router.get(['/filters', '/territory/filters'], authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AGENT), async (req,res,next) => {
+ const {role,representative,department,departments}=req.user;
+ const scope=[role,representative||'',(departments?.length?departments:[department]).filter(Boolean).map(v=>v.trim())];
+ const territory=req.path==='/territory/filters';
+ try {
+  const agentsSql=territory ? `
+    SELECT route_code AS id, route_code AS name, array_agg(DISTINCT department) AS departments
+    FROM (
+      SELECT ${territoryRouteCode} AS route_code, coalesce(btrim(a.department),'') AS department
+      FROM public.agents a
+      WHERE $1 IN ('admin','manager')
+         OR ($1='supervisor' AND btrim(a.department)=ANY($3::text[]))
+         OR ($1='agent' AND $2<>'' AND ${laskaAgentKey('a.ta')}=${laskaAgentKey('$2')})
+    ) a WHERE route_code IS NOT NULL GROUP BY 1 ORDER BY 1` :
+    `SELECT agent_key AS id,min(agent_name) AS name,array_agg(DISTINCT department) AS departments FROM (${allowed}) a GROUP BY 1 ORDER BY 2`;
+  const [{rows:agents},{rows:groups}]=await Promise.all([
+    pool.query(agentsSql,territory ? scope : [...scope,'','']),
+    pool.query("SELECT DISTINCT btrim(group_name) AS name FROM public.products WHERE nullif(btrim(group_name),'') IS NOT NULL AND lower(btrim(group_name))<>'ignore' UNION SELECT 'Без групи' ORDER BY 1"),
+  ]);
+  return res.json({agents,groups:groups.map(g=>g.name)});
+ } catch(error){return next(error);}
+});
 router.get('/territory', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AGENT),
   createTerritorySalesHandler(pool, allowedTerritory));
 
