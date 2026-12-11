@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseReceivables, assignOwners, statusFor, buildScope, requireReceivablesAccess, money } from '../src/modules/receivables/receivables.domain.js';
+import { parseReceivables, assignOwners, assignRoutesByStore, statusFor, buildScope, requireReceivablesAccess, money } from '../src/modules/receivables/receivables.domain.js';
 const document = (overrides = {}) => {
   const row = ['Реализация товаров и услуг X',null,null,'Агент',null,'23.10.2026 9:00:00',null,null,14,null,'X',100,50];
   for (const [column, value] of Object.entries(overrides)) row[Number(column)] = value;
@@ -28,6 +28,36 @@ test('invalid or empty exports fail before replacement', async () => {
   await assert.rejects(parseReceivables([]),/не містить/);
   await assert.rejects(parseReceivables(rows(document({12:'bad'}))),/сума/);
   await assert.rejects(parseReceivables(rows(document({5:'31.02.2026'}))),/дата/);
+});
+test('1C invoice codes use the new header positions and retain leading zeros without route headings', async () => {
+  const headers = ['Объект расчетов', null, null, 'Партнер.Код', null, 'Менеджер', null, 'Дата',
+    'Отгружено дней', 'Просрочка', 'Номер', 'Сумма документа'];
+  const documentRow = ['Реализация товаров и услуг X', null, null, '000000Ц1234', null, 'Агент', null,
+    '11.12.2026 9:00:00', null, null, 'X', 50, null];
+  const input = [
+    { rowNumber: 10, row: headers },
+    { rowNumber: 11, row: ['Управлінська організація', ...Array(11).fill(null), 0] },
+    { rowNumber: 13, row: ['Тестова ТТ', null, null, 'Угода'] },
+    { rowNumber: 14, row: documentRow },
+  ];
+  const { documents: [invoice], controlBalanceCents } = await parseReceivables(input);
+  assert.equal(controlBalanceCents, 0);
+  assert.deepEqual(invoice, {
+    sourceRow: 14, route: null, store: 'Тестова ТТ', storeCode: '000000Ц1234', documentDate: '2026-12-11',
+    sourceAgent: 'Агент', days: 0, sourceOverdue: null, number: 'X', amountCents: 5000, balanceCents: 0, type: 'sale',
+  });
+});
+test('route matching keeps existing ownership by store code and leaves ambiguous stores unassigned', () => {
+  const previous = [{ store_code: '001', route: 'ПТТ 01', agent: 'Агент 1', department: 'Місто' }];
+  const directory = [
+    { store_code: '002', route: 'ПТТ 01', agent: 'Колишній менеджер', department: 'Місто' },
+    { store_code: '003', route: 'ПТТ 01', agent: 'Агент 1', department: 'Місто' },
+    { store_code: '003', route: 'ПТТ 02', agent: 'Агент 2', department: 'Область' },
+  ];
+  const docs = ['001', '002', '003'].map(storeCode => ({ storeCode, store: 'ТТ', route: null }));
+  assert.deepEqual(assignRoutesByStore(docs, previous, directory).map(row => [row.route, row.agent, row.department]), [
+    ['ПТТ 01', 'Агент 1', 'Місто'], ['ПТТ 01', 'Агент 1', 'Місто'], ['ПТТ не визначено', null, null],
+  ]);
 });
 test('owners require dictionary match and route majority; duplicate route numbers never fan out', () => {
   const docs = [{route:'ПТТ 04 @А0016',sourceAgent:'Агент'}, {route:'ПТТ 04 @А0016',sourceAgent:'Агент'}, {route:'ПТТ 04 @А0016',sourceAgent:'Каса'}];
