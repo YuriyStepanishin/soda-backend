@@ -1,4 +1,5 @@
 import { getPool } from '../db/index.js';
+import { productLookupCtes, productLookupJoins } from './laskaProductLookup.js';
 
 const laskaPool = getPool('laska');
 
@@ -139,6 +140,7 @@ export const refreshSalesHistoryDaily = async ({
 
     const result = await client.query(
       `
+      WITH ${productLookupCtes}
       INSERT INTO public.sales_history_daily (
         sale_date,
         ta,
@@ -162,7 +164,8 @@ export const refreshSalesHistoryDaily = async ({
         COALESCE(NULLIF(TRIM(s.store_code), ''), '') AS store_code,
         MAX(NULLIF(TRIM(s.store_name), '')) AS store_name,
         COALESCE(NULLIF(TRIM(s.product_code), ''), '') AS product_code,
-        MAX(COALESCE(NULLIF(TRIM(s.product_name), ''), 'Без товару')) AS product_name,
+        COALESCE(MAX(NULLIF(TRIM(p.product_name), '')),
+                 MAX(NULLIF(TRIM(s.product_name), '')), 'Без товару') AS product_name,
         MAX(NULLIF(TRIM(p.manufacturer), '')) AS manufacturer,
         MAX(NULLIF(TRIM(p.tm), '')) AS tm,
         MAX(NULLIF(TRIM(p.group_name), '')) AS group_name,
@@ -173,8 +176,7 @@ export const refreshSalesHistoryDaily = async ({
         SUM(COALESCE(s.weight, 0)) AS weight,
         now()
       FROM public.sales s
-      LEFT JOIN public.products p
-        ON TRIM(p.product_name) = TRIM(s.product_name)
+      ${productLookupJoins}
       WHERE ${sourceDateFilter}
       GROUP BY
         (s.sale_date::date - INTERVAL '1 day')::date,
