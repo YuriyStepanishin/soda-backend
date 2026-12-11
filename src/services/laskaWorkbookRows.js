@@ -40,8 +40,8 @@ const cellValue = value => {
   return value ?? null;
 };
 
-export async function* laskaWorkbookRows(filePath) {
-  if (/\.xlsx$/i.test(filePath)) {
+export async function* laskaWorkbookRows(filePath, { includeOutline = false } = {}) {
+  if (/\.xlsx$/i.test(filePath) && !includeOutline) {
     const reader = new ExcelJS.stream.xlsx.WorkbookReader(filePath, {
       sharedStrings: 'cache', styles: 'cache', hyperlinks: 'ignore', worksheets: 'emit',
     });
@@ -57,12 +57,13 @@ export async function* laskaWorkbookRows(filePath) {
     if (firstSheet) throw new Error('Workbook contains no worksheet');
     return;
   }
-  // Legacy XLS has no streaming reader. Dense mode avoids a large address map.
-  const workbook = XLSX.readFile(filePath, { cellDates: true, dense: true, cellText: false, cellHTML: false });
+  // Legacy XLS has no streaming reader. The streaming XLSX reader omits row outline levels.
+  const workbook = XLSX.readFile(filePath, { cellDates: true, dense: true, cellText: false, cellHTML: false, cellStyles: includeOutline });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet) throw new Error('Workbook contains no worksheet');
   const lastRow = sheet['!ref'] ? XLSX.utils.decode_range(sheet['!ref']).e.r : -1;
   for (let index = 5; index <= lastRow; index += 1) {
-    yield { row: Array.from({ length: 16 }, (_, column) => sheet[index]?.[column]?.v ?? null), rowNumber: index + 1 };
+    const row = Array.from({ length: 16 }, (_, column) => sheet[index]?.[column]?.v ?? null);
+    yield { row, rowNumber: index + 1, outlineLevel: sheet['!rows']?.[index]?.level || 0 };
   }
 }

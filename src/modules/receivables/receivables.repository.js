@@ -1,9 +1,24 @@
 import { readFileSync } from 'node:fs';
-import { buildScope } from './receivables.domain.js';
+import { assignRoutesByStore, buildScope } from './receivables.domain.js';
 import { representativeCondition } from './receivables.filters.js';
 import { laskaAgentKey } from '../../utils/laskaAgentKey.js';
 const schema = readFileSync(new URL('./receivables.schema.sql', import.meta.url), 'utf8');
 const resolveCodes = readFileSync(new URL('./receivables.store-codes.sql', import.meta.url), 'utf8');
+
+async function resolveMissingRoutes(client, documents) {
+  const unresolved = documents.filter(row => !row.route);
+  if (!unresolved.length) return documents;
+  const codes = [...new Set(unresolved.map(row => row.storeCode).filter(Boolean))];
+  const previous = await client.query(`SELECT DISTINCT store_code, store_name, route, agent, department
+    FROM public.laska_receivables WHERE agent IS NOT NULL`);
+  const directory = await client.query(`SELECT DISTINCT r.store_code, r.route_code AS route, a.ta AS agent, a.department
+    FROM public.sales_routes r
+    LEFT JOIN public.agents a ON ${laskaAgentKey('r.agent_name')} = ${laskaAgentKey('a.ta')}
+    WHERE r.tenant_id = 'LASKA' AND r.store_code = ANY($1::text[])
+      AND NULLIF(BTRIM(r.route_code), '') IS NOT NULL`, [codes]);
+  return assignRoutesByStore(documents, previous.rows, directory.rows);
+}
+
 export function createReceivablesRepository(pool) {
   let ready;
   const ensure = async () => {
@@ -22,6 +37,7 @@ export function createReceivablesRepository(pool) {
         await client.query("SELECT pg_advisory_xact_lock(74208119)");
         const current = (await client.query('SELECT modified_time FROM laska_receivables_sync WHERE id=1 FOR UPDATE')).rows[0];
         if (current && new Date(current.modified_time) > new Date(file.modifiedTime)) throw new Error('Новіші дані вже імпортовані');
+        documents = await resolveMissingRoutes(client, documents);
         // DELETE + INSERT under one transaction: readers see either complete snapshot.
         await client.query('DELETE FROM laska_receivables');
         for (let start = 0; start < documents.length; start += 500) {
