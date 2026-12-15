@@ -6,24 +6,22 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { resolveSalesTenant, validateSalesTenantHeader } from '../middleware/tenant.js';
 import { laskaAgentKey } from '../utils/laskaAgentKey.js';
-import { createTerritoryFiltersHandler, createTerritorySalesHandler } from './laskaTerritorySales.js';
+import { createTerritoryFiltersHandler, createTerritorySalesHandler, territoryRouteCode, territoryRouteDigits } from './laskaTerritorySales.js';
 
 const router = Router();
 const pool = getPool('laska');
 const schema = z.object({ agent: z.string().trim().max(200).optional(), department: z.string().trim().max(200).optional(), group: z.string().trim().max(200).optional(), metric: z.enum(['uah','kg']).default('uah'), store: z.string().min(1).max(200).optional(), day: z.enum(['ПН','ВТ','СР','ЧТ','ПТ','СБ','НД']).optional() });
 const days = "ARRAY['ПН','ВТ','СР','ЧТ','ПТ','СБ','НД']";
 const routeKey = laskaAgentKey('r.agent_name');
-const routeDigits = "NULLIF(ltrim(substring(upper(btrim(a.route)) from '^ПТТ[ -]*([0-9]{1,8})$'), '0'), '')";
-const territoryRouteCode = `CASE WHEN ${routeDigits} IS NOT NULL
-  THEN 'ПТТ-' || lpad(${routeDigits}, greatest(2, length(${routeDigits})), '0') END`;
-const territoryPointRouteCode = "COALESCE(NULLIF(BTRIM(r.route_code), ''), team.route_code)";
+const rosterRouteCode = territoryRouteCode(territoryRouteDigits('a.route'));
+const territoryPointRouteCode = `COALESCE(${territoryRouteCode(territoryRouteDigits('r.route_code'))}, team.route_code)`;
 const scopedRoutes = (tenantCondition, forTerritory = false) => `
 SELECT r.id, r.agent_name, r.store_code, r.store_name, r.route_day, r.stop_order,
   r.locality_name, r.is_seasonal, r.updated_at, ${routeKey} AS agent_key,
   COALESCE(team.department,'') AS department${forTerritory ? `, ${territoryPointRouteCode} AS route_code` : ''}
 FROM public.sales_routes r
 LEFT JOIN LATERAL (
- SELECT min(btrim(a.department)) AS department${forTerritory ? `, min(${territoryRouteCode}) AS route_code` : ''} FROM public.agents a
+ SELECT min(btrim(a.department)) AS department${forTerritory ? `, min(${rosterRouteCode}) AS route_code` : ''} FROM public.agents a
  WHERE ${laskaAgentKey('a.ta')} = ${routeKey}
  AND ($1 <> 'supervisor' OR btrim(a.department) = ANY($3::text[]))
  AND ($4 = '' OR btrim(a.department) = $4)

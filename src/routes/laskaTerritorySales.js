@@ -14,6 +14,12 @@ const schema = z.object({
 const periodWeeks = { '4': 4, '13': 13, ytd: 52 };
 const productGroup = "COALESCE(pn.name, pc.name, NULLIF(BTRIM(s.product_group_name), ''), 'Без групи')";
 
+export const territoryRouteDigits = column =>
+  `substring(upper(btrim(${column})) from '^ПТТ[ -]*0*([0-9]{1,8})(?:$|[[:space:](@])')`;
+
+export const territoryRouteCode = digits =>
+  `'ПТТ-' || lpad(${digits}, greatest(2, length(${digits})), '0')`;
+
 export function buildTerritorySalesSql(allowedRoutes) {
   return `
 WITH calendar AS (
@@ -65,10 +71,10 @@ WITH calendar AS (
   ) s
 ), classified AS (
   SELECT s.*, coalesce(s.department, a.department, '') AS sale_department,
-         substring(upper(coalesce(s.route, a.route)) from '^ПТТ[ -]*0*([0-9]{1,8})$') AS digits
+         ${territoryRouteDigits('coalesce(s.route, a.route)')} AS digits
   FROM period_sales s LEFT JOIN roster a ON a.agent_key = ${laskaAgentKey('s.ta')}
 ), scoped AS (
-  SELECT s.*, CASE WHEN digits IS NOT NULL THEN 'ПТТ-' || lpad(digits, greatest(2,length(digits)), '0') END AS route_code,
+  SELECT s.*, ${territoryRouteCode('digits')} AS route_code,
          sale_date - CASE WHEN lower(sale_department) = 'каса' THEN 0 ELSE 1 END AS visit_date
   FROM classified s
   WHERE $1 IN ('admin','manager')
@@ -87,17 +93,16 @@ WITH calendar AS (
          -- The year-to-date chart uses 13-week columns.
          CASE WHEN $7::int = 52 THEN ((EXTRACT(week FROM s.visit_date)::int - 1) / 13) * 13 + 1
               ELSE EXTRACT(week FROM s.visit_date)::int END AS week,
-         coalesce(m.seasonal,false) AS seasonal,
          CASE WHEN $8 IS NOT NULL THEN ${productGroup} END AS group_name,
          SUM(COALESCE(s.amount, 0))::float8 AS uah,
          SUM(COALESCE(s.weight, 0))::float8 AS kg,
          BOOL_OR(COALESCE(s.quantity, 0) > 0) AS active
-  FROM eligible s LEFT JOIN metadata m USING (store_code)
+  FROM eligible s
   LEFT JOIN product_names pn ON pn.product_name = BTRIM(s.product_name)
   LEFT JOIN product_codes pc ON pc.code = BTRIM(s.product_code)
   WHERE lower(${productGroup}) <> 'ignore'
     AND ($6::text = '' OR ${productGroup} = $6)
-  GROUP BY 1, 2, 3, 4, 5
+  GROUP BY 1, 2, 3, 4
 )
 SELECT last_week AS "lastWeek",
        coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM (
@@ -106,7 +111,8 @@ SELECT last_week AS "lastWeek",
          GROUP BY route_code
        ) r), '[]'::jsonb) AS routes,
        COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM (
-         SELECT t.store_code AS code, t.year, t.week, t.seasonal, t.group_name, t.uah, t.kg, t.active,
+         SELECT t.store_code AS code, t.year, t.week, COALESCE(l.seasonal, false) AS seasonal,
+                t.group_name, t.uah, t.kg, t.active,
                 COALESCE(NULLIF(BTRIM(s.store_name), ''), t.store_code) AS name,
                 BTRIM(l.locality) AS locality
          FROM sales t LEFT JOIN stores s USING (store_code)
