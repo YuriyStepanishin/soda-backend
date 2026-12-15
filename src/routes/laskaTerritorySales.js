@@ -35,7 +35,7 @@ WITH calendar AS (
   CROSS JOIN bounds
   WHERE last_week > 0
 ), points AS MATERIALIZED (
-  SELECT r.agent_key, r.department, BTRIM(r.store_code) AS store_code, r.store_name, r.locality_name,
+  SELECT r.department, r.route_code, BTRIM(r.store_code) AS store_code, r.locality_name,
          r.is_seasonal IS TRUE AS seasonal, r.updated_at, r.id
   FROM (${allowedRoutes}) r
   WHERE ($8::text IS NULL OR BTRIM(r.store_code) = $8)
@@ -46,7 +46,7 @@ WITH calendar AS (
   FROM points GROUP BY store_code
 ), roster AS (
   SELECT ${laskaAgentKey('ta')} AS agent_key,
-         min(nullif(btrim(department), '')) AS department, min(nullif(btrim(route), '')) AS route
+         min(nullif(btrim(department), '')) AS department
   FROM public.agents GROUP BY 1
 ), product_codes AS (
   SELECT BTRIM(product_code) AS code, MAX(NULLIF(BTRIM(group_name), '')) AS name
@@ -60,7 +60,7 @@ WITH calendar AS (
   FROM periods p CROSS JOIN LATERAL (
     SELECT btrim(s.store_code) AS store_code, s.store_name, s.id, s.ta, s.sale_date,
            coalesce(nullif(btrim(s.department_name), ''), nullif(btrim(s.department), '')) AS department,
-           nullif(btrim(s.route_name), '') AS route, s.product_name, s.product_code,
+           s.product_name, s.product_code,
            s.product_group_name, s.amount, s.quantity, s.weight
     FROM public.sales s
     WHERE s.sale_date BETWEEN p.first_day AND p.end_day
@@ -70,12 +70,10 @@ WITH calendar AS (
     OFFSET 0 -- Keep the indexed date-range scan independent of the scoped route joins.
   ) s
 ), classified AS (
-  SELECT s.*, coalesce(s.department, a.department, '') AS sale_department,
-         ${territoryRouteDigits('coalesce(s.route, a.route)')} AS digits
+  SELECT s.*, coalesce(s.department, a.department, '') AS sale_department
   FROM period_sales s LEFT JOIN roster a ON a.agent_key = ${laskaAgentKey('s.ta')}
 ), scoped AS (
-  SELECT s.*, ${territoryRouteCode('digits')} AS route_code,
-         sale_date - CASE WHEN lower(sale_department) = 'каса' THEN 0 ELSE 1 END AS visit_date
+  SELECT s.*, sale_date - CASE WHEN lower(sale_department) = 'каса' THEN 0 ELSE 1 END AS visit_date
   FROM classified s
   WHERE $1 IN ('admin','manager')
      OR ($1 = 'supervisor' AND sale_department = ANY($3::text[]))
@@ -83,7 +81,11 @@ WITH calendar AS (
 ), eligible AS MATERIALIZED (
   SELECT * FROM scoped
   WHERE visit_date >= first_day AND visit_date < end_day
-    AND ($4 = '' OR sale_department = $4) AND ($5 = '' OR route_code = $5)
+    -- For a selected territory, membership comes only from the scoped route directory.
+    -- A semijoin counts each sale once even if an outlet has multiple visit days.
+    AND CASE WHEN $5 = '' THEN ($4 = '' OR sale_department = $4)
+             ELSE EXISTS (SELECT 1 FROM metadata point WHERE point.store_code = scoped.store_code)
+        END
 ), stores AS MATERIALIZED (
   SELECT DISTINCT ON (store_code) store_code, store_name FROM eligible
   WHERE nullif(btrim(store_name),'') IS NOT NULL
@@ -106,8 +108,8 @@ WITH calendar AS (
 )
 SELECT last_week AS "lastWeek",
        coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM (
-         SELECT route_code AS id, route_code AS name, array_agg(DISTINCT sale_department) AS departments
-         FROM eligible WHERE route_code IS NOT NULL
+         SELECT route_code AS id, route_code AS name, array_agg(DISTINCT department) AS departments
+         FROM points WHERE route_code IS NOT NULL
          GROUP BY route_code
        ) r), '[]'::jsonb) AS routes,
        COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM (
