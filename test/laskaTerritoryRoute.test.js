@@ -21,9 +21,30 @@ test('outlet detail retains the same authorized route and text outlet code', asy
   } };
   const handler = createTerritorySalesHandler(pool, routeDirectorySql);
   const result = await handler({
-    query: { route: 'ПТТ-04', store: '001', period: '4' },
+    query: { route: 'ПТТ-04', department: 'Обласний', store: '001', period: '4' },
     user: { role: 'supervisor', departments: ['Обласний'] },
   }, { json: data => data }, error => { throw error; });
-  assert.deepEqual(calls[0].params, ['supervisor', '', ['Обласний'], '', 'ПТТ-04', '', 4, '001']);
+  assert.deepEqual(calls[0].params, ['supervisor', '', ['Обласний'], 'Обласний', 'ПТТ-04', '', 4, '001']);
   assert.deepEqual(result, { rows: [{ code: '001' }] });
+});
+
+test('a shared route code requires a department before querying history', async () => {
+  let calls = 0;
+  const handler = createTerritorySalesHandler({ query: async () => {
+    calls++;
+    return { rows: [{ routes: [{ id: 'ПТТ-04', departments: ['Областний відділ', 'Філія'] }] }] };
+  } }, routeDirectorySql);
+  const res = { status: value => ({ json: data => ({ value, data }) }) };
+  const reply = await handler({ query: { route: 'ПТТ-04' }, user: { role: 'admin' } },
+    res, error => { throw error; });
+  assert.equal(reply.value, 409);
+  assert.equal(calls, 1);
+});
+
+test('a supervisor cannot select a department outside their access', async () => {
+  const handler = createTerritorySalesHandler({ query: async () => assert.fail('unauthorized database query') }, routeDirectorySql);
+  const res = { status: value => ({ json: () => value }) };
+  assert.equal(await handler({ query: { route: 'ПТТ-04', department: 'Інший відділ' },
+    user: { role: 'supervisor', departments: ['Областний відділ'] } },
+  res, () => {}), 403);
 });

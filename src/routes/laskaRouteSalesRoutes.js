@@ -13,11 +13,10 @@ const pool = getPool('laska');
 const schema = z.object({ agent: z.string().trim().max(200).optional(), department: z.string().trim().max(200).optional(), group: z.string().trim().max(200).optional(), metric: z.enum(['uah','kg']).default('uah'), store: z.string().min(1).max(200).optional(), day: z.enum(['ПН','ВТ','СР','ЧТ','ПТ','СБ','НД']).optional() });
 const days = "ARRAY['ПН','ВТ','СР','ЧТ','ПТ','СБ','НД']";
 const routeKey = laskaAgentKey('r.agent_name');
-const territoryPointRouteCode = territoryRouteCode(territoryRouteDigits('r.route_code'));
-const scopedRoutes = (tenantCondition, forTerritory = false) => `
+const scopedRoutes = tenantCondition => `
 SELECT r.id, r.agent_name, r.store_code, r.store_name, r.route_day, r.stop_order,
   r.locality_name, r.is_seasonal, r.updated_at, ${routeKey} AS agent_key,
-  COALESCE(team.department,'') AS department${forTerritory ? `, ${territoryPointRouteCode} AS route_code` : ''}
+  COALESCE(team.department,'') AS department
 FROM public.sales_routes r
 LEFT JOIN LATERAL (
  SELECT min(btrim(a.department)) AS department FROM public.agents a
@@ -32,10 +31,42 @@ WHERE ${tenantCondition}
    OR ($1 = 'agent' AND $2 <> '' AND ${routeKey} = ${laskaAgentKey('$2')})
    OR ($1 = 'supervisor' AND team.department IS NOT NULL))
  AND ($4 = '' OR team.department = $4)
- AND ($5 = '' OR ${forTerritory ? territoryPointRouteCode : routeKey} = $5)`;
+ AND ($5 = '' OR ${routeKey} = $5)`;
 
 const allowed = scopedRoutes("upper(r.tenant_id) = 'LASKA'");
-export const allowedTerritory = scopedRoutes("upper(r.tenant_id) = 'LASKA'", true);
+// The 1C directory uses branch-specific prefixes. A register row entered by a
+// cashier or a temporary agent still belongs to the same territory.
+const territoryBranch = (column, prefix) =>
+  `substring(upper(btrim(${column})) from '^МАРШРУТ[[:space:]]+${prefix}[ -]*0*([0-9]{1,8})(?:$|[[:space:](@])')`;
+const territoryK = territoryBranch('r.route_code', 'К');
+const territoryCh = territoryBranch('r.route_code', 'Ч');
+const territoryMain = territoryRouteDigits('r.route_code');
+export const allowedTerritory = `
+SELECT r.id, r.store_code, r.locality_name, r.is_seasonal, r.updated_at,
+       territory.department, ${territoryRouteCode('parts.digits')} AS route_code
+FROM public.sales_routes r
+CROSS JOIN LATERAL (
+  SELECT COALESCE(${territoryK}, ${territoryCh}, ${territoryMain}) AS digits,
+         ${territoryK} IS NOT NULL AS kam,
+         ${territoryCh} IS NOT NULL AS chem
+) parts
+CROSS JOIN LATERAL (
+  SELECT CASE
+    WHEN parts.kam THEN 'Кам''янець-Подільський філія'
+    WHEN parts.chem THEN 'Чемирівці філія'
+    WHEN parts.digits IN ('1','2','10','11') THEN 'Місто'
+    WHEN parts.digits IN ('3','4','5','6','7','9','12','17') THEN 'Областний відділ'
+    WHEN parts.digits IN ('8','14','16','18') THEN 'Шепетіівка філія'
+  END AS department
+) territory
+WHERE upper(r.tenant_id)='LASKA'
+  AND nullif(btrim(r.store_code),'') IS NOT NULL
+  AND territory.department IS NOT NULL
+  AND ($1 IN ('admin','manager')
+    OR ($1='agent' AND $2 <> '' AND ${routeKey}=${laskaAgentKey('$2')})
+    OR ($1='supervisor' AND territory.department=ANY($3::text[])))
+  AND ($4='' OR territory.department=$4)
+  AND ($5='' OR ${territoryRouteCode('parts.digits')}=$5)`;
 
 const productGroup = "COALESCE(c.grp,n.grp,nullif(btrim(s.product_group_name),''),'Без групи')";
 const routeSalesCtes = (byGroup) => `

@@ -179,12 +179,20 @@ export function createTerritorySalesHandler(pool, allowedRoutes) {
 
     const { role } = req.user;
     const { route, department: filterDepartment, group, period, store } = parsed.data;
-    if (filterDepartment && ![ROLES.ADMIN, ROLES.MANAGER].includes(role)) {
+    const scope = scopeFor(req.user);
+    if (filterDepartment && ![ROLES.ADMIN, ROLES.MANAGER].includes(role)
+        && (role !== ROLES.SUPERVISOR || !scope[2].includes(filterDepartment))) {
       return res.status(403).json({ message: 'Вибір відділу недоступний.' });
     }
 
-    const scope = scopeFor(req.user);
     try {
+      if (route && !filterDepartment) {
+        const { rows: [filters] } = await pool.query(filterQuery, [...scope, '', '']);
+        const departments = filters.routes.find(entry => entry.id === route)?.departments ?? [];
+        if (departments.length > 1) {
+          return res.status(409).json({ message: 'Цей номер маршруту є в кількох відділах. Виберіть відділ.' });
+        }
+      }
       const params = [...scope, filterDepartment, route, group, periodWeeks[period], store ?? null];
       if (store) {
         const { rows: [report] } = await pool.query(query, params);
