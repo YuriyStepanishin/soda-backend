@@ -125,25 +125,60 @@ const groupsSql = `
   WHERE NULLIF(BTRIM(group_name), '') IS NOT NULL AND lower(BTRIM(group_name)) <> 'ignore'
   UNION SELECT 'Без групи' ORDER BY 1`;
 
+const scopeFor = ({ role, representative, department, departments }) => [
+  role,
+  representative || '',
+  (departments?.length ? departments : [department]).filter(Boolean).map(value => value.trim()),
+];
+
+export function buildTerritoryFiltersSql(allowedRoutes) {
+  return `
+    WITH points AS MATERIALIZED (${allowedRoutes}),
+    routes AS (
+      SELECT route_code AS id, route_code AS name, ARRAY_AGG(DISTINCT department) AS departments
+      FROM points WHERE route_code IS NOT NULL GROUP BY route_code
+    ),
+    localities AS (
+      SELECT DISTINCT COALESCE(NULLIF(BTRIM(locality_name), ''), 'Без населеного пункту') AS name
+      FROM points
+    )
+    SELECT COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM routes r), '[]'::jsonb) AS routes,
+           COALESCE((SELECT jsonb_agg(name ORDER BY name) FROM localities), '[]'::jsonb) AS localities`;
+}
+
+export function createTerritoryFiltersHandler(pool, allowedRoutes) {
+  const query = buildTerritoryFiltersSql(allowedRoutes);
+  return async (req, res, next) => {
+    try {
+      const [{ rows: [filters] }, { rows: groups }] = await Promise.all([
+        pool.query(query, [...scopeFor(req.user), '', '']),
+        pool.query(groupsSql),
+      ]);
+      return res.json({ ...filters, groups: groups.map(entry => entry.name) });
+    } catch (error) {
+      return next(error);
+    }
+  };
+}
+
+const matchesTerritoryRoute = (routes, route, department) =>
+  routes.some(entry => entry.id === route && (!department || entry.departments.includes(department)));
+
 export function createTerritorySalesHandler(pool, allowedRoutes) {
   const query = buildTerritorySalesSql(allowedRoutes);
-
+  const filterQuery = buildTerritoryFiltersSql(allowedRoutes);
 
   return async (req, res, next) => {
     const parsed = schema.safeParse(req.query);
     if (!parsed.success) return res.status(400).json({ message: 'Некоректні фільтри.' });
 
-    const { role, representative, department, departments } = req.user;
+    const { role } = req.user;
     const { route, department: filterDepartment, group, period, store } = parsed.data;
     if (filterDepartment && ![ROLES.ADMIN, ROLES.MANAGER].includes(role)) {
       return res.status(403).json({ message: 'Вибір відділу недоступний.' });
     }
 
-    const scope = [
-      role,
-      representative || '',
-      (departments?.length ? departments : [department]).filter(Boolean).map(value => value.trim()),
-    ];
+    const scope = scopeFor(req.user);
     try {
       const params = [...scope, filterDepartment, route, group, periodWeeks[period], store ?? null];
       if (store) {
@@ -155,8 +190,11 @@ export function createTerritorySalesHandler(pool, allowedRoutes) {
         pool.query(query, params),
         pool.query(groupsSql),
       ]);
-      if (route && !report.routes.some(entry => entry.id === route && (!filterDepartment || entry.departments.includes(filterDepartment)))) {
-        return res.status(403).json({ message: 'Маршрут недоступний.' });
+      if (route && !matchesTerritoryRoute(report.routes, route, filterDepartment)) {
+        const { rows: [filters] } = await pool.query(filterQuery, [...scope, '', '']);
+        if (!matchesTerritoryRoute(filters.routes, route, filterDepartment)) {
+          return res.status(403).json({ message: 'Маршрут недоступний.' });
+        }
       }
       return res.json({ ...report, groups: groups.map(entry => entry.name) });
     } catch (error) {

@@ -6,7 +6,7 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { resolveSalesTenant, validateSalesTenantHeader } from '../middleware/tenant.js';
 import { laskaAgentKey } from '../utils/laskaAgentKey.js';
-import { createTerritorySalesHandler } from './laskaTerritorySales.js';
+import { createTerritoryFiltersHandler, createTerritorySalesHandler } from './laskaTerritorySales.js';
 
 const router = Router();
 const pool = getPool('laska');
@@ -98,6 +98,8 @@ router.use(validateSalesTenantHeader, authenticate, resolveSalesTenant(), (req,r
  if(req.salesTenant !== 'laska') return res.status(403).json({message:'Звіт доступний для ЛАСКА.'});
  res.set('Cache-Control','no-store'); return next();
 });
+router.get('/territory/filters', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AGENT),
+  createTerritoryFiltersHandler(pool, allowedTerritory));
 router.get('/territory', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AGENT),
   createTerritorySalesHandler(pool, allowedTerritory));
 
