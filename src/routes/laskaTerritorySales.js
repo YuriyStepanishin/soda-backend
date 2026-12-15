@@ -12,7 +12,7 @@ const schema = z.object({
 });
 
 const periodWeeks = { '4': 4, '13': 13, ytd: 52 };
-const productGroup = "COALESCE(pn.groups ->> BTRIM(s.product_name), pc.groups ->> BTRIM(s.product_code), NULLIF(BTRIM(s.product_group_name), ''), 'Без групи')";
+const productGroup = "COALESCE(pn.name, pc.name, NULLIF(BTRIM(s.product_group_name), ''), 'Без групи')";
 
 export function buildTerritorySalesSql(allowedRoutes) {
   return `
@@ -42,18 +42,13 @@ WITH calendar AS (
   SELECT ${laskaAgentKey('ta')} AS agent_key,
          min(nullif(btrim(department), '')) AS department, min(nullif(btrim(route), '')) AS route
   FROM public.agents GROUP BY 1
-), product_codes AS MATERIALIZED (
-  -- One dictionary lookup per sale; avoid looping over both product catalogs for each sale.
-  SELECT jsonb_object_agg(code, name) AS groups FROM (
-    SELECT BTRIM(product_code) AS code, MAX(NULLIF(BTRIM(group_name), '')) AS name
-    FROM public.products WHERE NULLIF(BTRIM(product_code), '') IS NOT NULL GROUP BY 1
-  ) lookup
-), product_names AS MATERIALIZED (
-  SELECT jsonb_object_agg(product_name, name) AS groups FROM (
-    SELECT BTRIM(product_name) AS product_name, MAX(NULLIF(BTRIM(group_name), '')) AS name
-    FROM public.products WHERE NULLIF(BTRIM(product_name), '') IS NOT NULL GROUP BY 1
-  ) lookup
-), period_sales AS MATERIALIZED (
+), product_codes AS (
+  SELECT BTRIM(product_code) AS code, MAX(NULLIF(BTRIM(group_name), '')) AS name
+  FROM public.products WHERE NULLIF(BTRIM(product_code), '') IS NOT NULL GROUP BY 1
+), product_names AS (
+  SELECT BTRIM(product_name) AS product_name, MAX(NULLIF(BTRIM(group_name), '')) AS name
+  FROM public.products WHERE NULLIF(BTRIM(product_name), '') IS NOT NULL GROUP BY 1
+), period_sales AS (
   -- Search each bounded date range once with the sales date index, independently of store estimates.
   SELECT p.year, p.first_day, p.end_day, s.*
   FROM periods p CROSS JOIN LATERAL (
@@ -63,7 +58,8 @@ WITH calendar AS (
            s.product_group_name, s.amount, s.quantity, s.weight
     FROM public.sales s
     WHERE s.sale_date BETWEEN p.first_day AND p.end_day
-      AND lower(s.tenant_id) = 'laska'
+      -- Canonical tenant IDs preserve PostgreSQL's tenant selectivity estimate.
+      AND s.tenant_id = 'laska'
       AND nullif(btrim(s.store_code), '') IS NOT NULL AND ($8::text IS NULL OR btrim(s.store_code) = $8)
     OFFSET 0 -- Keep the indexed date-range scan independent of the scoped route joins.
   ) s
@@ -71,7 +67,7 @@ WITH calendar AS (
   SELECT s.*, coalesce(s.department, a.department, '') AS sale_department,
          substring(upper(coalesce(s.route, a.route)) from '^ПТТ[ -]*0*([0-9]{1,8})$') AS digits
   FROM period_sales s LEFT JOIN roster a ON a.agent_key = ${laskaAgentKey('s.ta')}
-), scoped AS MATERIALIZED (
+), scoped AS (
   SELECT s.*, CASE WHEN digits IS NOT NULL THEN 'ПТТ-' || lpad(digits, greatest(2,length(digits)), '0') END AS route_code,
          sale_date - CASE WHEN lower(sale_department) = 'каса' THEN 0 ELSE 1 END AS visit_date
   FROM classified s
@@ -87,35 +83,34 @@ WITH calendar AS (
   WHERE nullif(btrim(store_name),'') IS NOT NULL
   ORDER BY store_code, sale_date DESC, id DESC
 ), sales AS (
-  SELECT s.store_code, s.year, EXTRACT(week FROM s.visit_date)::int AS week,
+  SELECT s.store_code, s.year,
+         -- The year-to-date chart uses 13-week columns.
+         CASE WHEN $7::int = 52 THEN ((EXTRACT(week FROM s.visit_date)::int - 1) / 13) * 13 + 1
+              ELSE EXTRACT(week FROM s.visit_date)::int END AS week,
          coalesce(m.seasonal,false) AS seasonal,
          CASE WHEN $8 IS NOT NULL THEN ${productGroup} END AS group_name,
-         SUM(COALESCE(s.amount, 0)) AS uah,
-         SUM(COALESCE(s.weight, 0)) AS kg,
+         SUM(COALESCE(s.amount, 0))::float8 AS uah,
+         SUM(COALESCE(s.weight, 0))::float8 AS kg,
          BOOL_OR(COALESCE(s.quantity, 0) > 0) AS active
   FROM eligible s LEFT JOIN metadata m USING (store_code)
-  CROSS JOIN product_names pn
-  CROSS JOIN product_codes pc
+  LEFT JOIN product_names pn ON pn.product_name = BTRIM(s.product_name)
+  LEFT JOIN product_codes pc ON pc.code = BTRIM(s.product_code)
   WHERE lower(${productGroup}) <> 'ignore'
     AND ($6::text = '' OR ${productGroup} = $6)
-  GROUP BY 1, 2, 3, 4, 5
-), totals AS (
-  SELECT s.store_code AS code, s.year, s.week, s.seasonal, s.group_name,
-         SUM(s.uah)::float8 AS uah, SUM(s.kg)::float8 AS kg, BOOL_OR(s.active) AS active
-  FROM sales s
   GROUP BY 1, 2, 3, 4, 5
 )
 SELECT last_week AS "lastWeek",
        coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM (
          SELECT route_code AS id, route_code AS name, array_agg(DISTINCT sale_department) AS departments
-         FROM scoped WHERE visit_date >= first_day AND visit_date < end_day AND route_code IS NOT NULL
+         FROM eligible WHERE route_code IS NOT NULL
          GROUP BY route_code
        ) r), '[]'::jsonb) AS routes,
        COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM (
-         SELECT t.*, COALESCE(NULLIF(BTRIM(s.store_name), ''), t.code) AS name,
+         SELECT t.store_code AS code, t.year, t.week, t.seasonal, t.group_name, t.uah, t.kg, t.active,
+                COALESCE(NULLIF(BTRIM(s.store_name), ''), t.store_code) AS name,
                 BTRIM(l.locality) AS locality
-         FROM totals t LEFT JOIN stores s ON s.store_code = t.code
-         LEFT JOIN metadata l ON l.store_code = t.code
+         FROM sales t LEFT JOIN stores s USING (store_code)
+          LEFT JOIN metadata l USING (store_code)
        ) r), '[]'::jsonb) AS rows
 FROM bounds`;
 }
@@ -139,11 +134,13 @@ export function buildTerritoryFiltersSql(allowedRoutes) {
       FROM points WHERE route_code IS NOT NULL GROUP BY route_code
     ),
     localities AS (
-      SELECT DISTINCT COALESCE(NULLIF(BTRIM(locality_name), ''), 'Без населеного пункту') AS name
+      SELECT DISTINCT COALESCE(NULLIF(BTRIM(locality_name), ''), 'Без населеного пункту') AS name,
+             route_code AS route, department
       FROM points
     )
     SELECT COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM routes r), '[]'::jsonb) AS routes,
-           COALESCE((SELECT jsonb_agg(name ORDER BY name) FROM localities), '[]'::jsonb) AS localities`;
+           COALESCE((SELECT jsonb_agg(DISTINCT name ORDER BY name) FROM localities), '[]'::jsonb) AS localities,
+           COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY name) FROM localities l), '[]'::jsonb) AS "localityOptions"`;
 }
 
 export function createTerritoryFiltersHandler(pool, allowedRoutes) {

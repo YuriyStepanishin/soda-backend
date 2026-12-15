@@ -16,10 +16,11 @@ const routeKey = laskaAgentKey('r.agent_name');
 const routeDigits = "NULLIF(ltrim(substring(upper(btrim(a.route)) from '^ПТТ[ -]*([0-9]{1,8})$'), '0'), '')";
 const territoryRouteCode = `CASE WHEN ${routeDigits} IS NOT NULL
   THEN 'ПТТ-' || lpad(${routeDigits}, greatest(2, length(${routeDigits})), '0') END`;
+const territoryPointRouteCode = "COALESCE(NULLIF(BTRIM(r.route_code), ''), team.route_code)";
 const scopedRoutes = (tenantCondition, forTerritory = false) => `
 SELECT r.id, r.agent_name, r.store_code, r.store_name, r.route_day, r.stop_order,
   r.locality_name, r.is_seasonal, r.updated_at, ${routeKey} AS agent_key,
-  COALESCE(team.department,'') AS department${forTerritory ? ', team.route_code' : ''}
+  COALESCE(team.department,'') AS department${forTerritory ? `, ${territoryPointRouteCode} AS route_code` : ''}
 FROM public.sales_routes r
 LEFT JOIN LATERAL (
  SELECT min(btrim(a.department)) AS department${forTerritory ? `, min(${territoryRouteCode}) AS route_code` : ''} FROM public.agents a
@@ -34,7 +35,7 @@ WHERE ${tenantCondition}
    OR ($1 = 'agent' AND $2 <> '' AND ${routeKey} = ${laskaAgentKey('$2')})
    OR ($1 = 'supervisor' AND team.department IS NOT NULL))
  AND ($4 = '' OR team.department = $4)
- AND ($5 = '' OR ${forTerritory ? 'team.route_code' : routeKey} = $5)`;
+ AND ($5 = '' OR ${forTerritory ? territoryPointRouteCode : routeKey} = $5)`;
 
 const allowed = scopedRoutes("upper(r.tenant_id) = 'LASKA'");
 export const allowedTerritory = scopedRoutes("upper(r.tenant_id) = 'LASKA'", true);
