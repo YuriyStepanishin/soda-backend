@@ -39,7 +39,7 @@ WITH calendar AS (
          r.is_seasonal IS TRUE AS seasonal, r.updated_at, r.id
   FROM (${allowedRoutes}) r
   WHERE ($8::text IS NULL OR BTRIM(r.store_code) = $8)
-), metadata AS (
+), metadata AS MATERIALIZED (
   SELECT store_code, bool_and(seasonal) AS seasonal,
          (array_agg(locality_name ORDER BY updated_at DESC NULLS LAST, id DESC)
            FILTER (WHERE NULLIF(btrim(locality_name), '') IS NOT NULL))[1] AS locality
@@ -84,7 +84,7 @@ WITH calendar AS (
   SELECT * FROM scoped
   WHERE visit_date >= first_day AND visit_date < end_day
     AND ($4 = '' OR sale_department = $4) AND ($5 = '' OR route_code = $5)
-), stores AS (
+), stores AS MATERIALIZED (
   SELECT DISTINCT ON (store_code) store_code, store_name FROM eligible
   WHERE nullif(btrim(store_name),'') IS NOT NULL
   ORDER BY store_code, sale_date DESC, id DESC
