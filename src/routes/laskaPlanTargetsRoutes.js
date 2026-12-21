@@ -81,10 +81,6 @@ const outletSql = `WITH dates AS (
  FROM public.sales_routes
  WHERE 'ПТТ-' || substring(upper(trim(route_code)) from '^ПТТ[ -]+(VIP-[0-9]+|[0-9]+)')=$2
  GROUP BY store_code
-), debts AS (
- SELECT store_code,sum(balance)::float8 debt FROM public.laska_receivables
- WHERE shipped_days>=14 AND ('ПТТ-' || substring(upper(trim(route)) from '^ПТТ[ -]+(VIP-[0-9]+|[0-9]+)')=$2 OR (route IS NULL AND agent=$1))
- GROUP BY store_code
 ), amounts AS (
  SELECT store_code,category,
  sum(v) filter(where sale_date<date_trunc('month',today::timestamp)) history,
@@ -94,11 +90,10 @@ const outletSql = `WITH dates AS (
  WHERE ${categorySql}
  GROUP BY store_code,category
 ), points AS (SELECT store_code,max(store_name) title FROM lines GROUP BY store_code)
-SELECT coalesce(r.name,p.title) name,r.days,d.debt,
- (select max(report_date)::text from public.laska_receivables_sync) as "debtDate",
+SELECT coalesce(r.name,p.title) name,r.days,
  jsonb_object_agg(category,jsonb_build_array(coalesce(history,0),coalesce(actual,0))) vals
-FROM amounts a JOIN points p USING(store_code) LEFT JOIN routes r USING(store_code) LEFT JOIN debts d USING(store_code)
-GROUP BY a.store_code,r.name,p.title,r.days,d.debt,r.pos ORDER BY r.pos,p.title`;
+FROM amounts a JOIN points p USING(store_code) LEFT JOIN routes r USING(store_code)
+GROUP BY a.store_code,r.name,p.title,r.days,r.pos ORDER BY r.pos,p.title`;
 
 const executionSql = `WITH dates AS (
  SELECT (now() AT TIME ZONE 'Europe/Kyiv')::date AS today
