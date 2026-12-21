@@ -110,22 +110,35 @@ const outsideRoutes = `WITH existing AS MATERIALIZED (SELECT btrim(store_code) c
  SELECT DISTINCT ON(route) route,agent FROM routes GROUP BY route,agent ORDER BY route,count(*) DESC,agent
 ), reps AS (
  SELECT f.rep, CASE WHEN count(distinct o.route)=1 THEN min(o.route) END route,
- coalesce(min(o.agent),f.rep) agent FROM (SELECT DISTINCT rep FROM fresh) f
+ coalesce(min(o.agent),f.rep) agent FROM (SELECT DISTINCT rep FROM candidates) f
  LEFT JOIN owners o ON f.rep=o.agent OR starts_with(f.rep,o.agent||' ')
  GROUP BY f.rep
 )
+, available AS (
 SELECT 'LASKA' AS tenant_id,r.agent AS agent_name,f.code AS store_code,f.title AS store_name,r.route AS route_code,
- 1 AS stop_order,'pending' AS match_status,'SODA_MANUAL_SALES' AS source_file, f.sale_date::date::text AS last_sale
+ 1 AS stop_order,'pending' AS match_status,'SODA_MANUAL_SALES' AS source_file, f.sale_date::date::text AS last_sale, NULL::bigint AS pending_id
 FROM fresh f JOIN reps r USING(rep)
+
+UNION ALL
+SELECT r.tenant_id,r.agent_name,r.store_code,r.store_name,r.route_code,r.stop_order,r.match_status,r.source_file,
+ c.last_sale,r.id
+FROM public.sales_routes r JOIN (SELECT code,max(sale_date)::date::text last_sale FROM candidates GROUP BY code) c
+ ON c.code=btrim(r.store_code)
+WHERE r.tenant_id='LASKA' AND r.source_file='SODA_AUTO_SALES' AND r.match_status='pending'
+ AND nullif(btrim(r.route_day),'') IS NULL AND NOT r.is_seasonal
+ AND NOT EXISTS (SELECT FROM public.sales_routes x WHERE x.tenant_id=r.tenant_id AND x.id<>r.id AND btrim(x.store_code)=c.code)
+)
 `;
 
 router.get('/routes/outside', handle(async (req, res) => {
   const params = [];
   const where = dictionaryScope('sales_routes', req.user, params);
   const { rows } = await pool.query(
-    'SELECT store_code,store_name,agent_name,route_code,last_sale FROM (' + outsideRoutes +
-    ') sales_routes WHERE ' + where.join(' AND ') + ' ORDER BY last_sale DESC,store_code', params);
-  res.set('Cache-Control','no-store').json({ rows });
+    outsideRoutes + `SELECT DISTINCT store_code,store_name,agent_name,route_code,last_sale,pending_id IS NOT NULL AS pending
+FROM (SELECT tenant_id,agent_name,store_code,store_name,route_code,last_sale,pending_id FROM available
+ UNION ALL SELECT 'LASKA',agent,NULL,NULL,NULL,NULL,NULL FROM reps) sales_routes WHERE ` + where.join(' AND ') + ' ORDER BY last_sale DESC,store_code', params);
+  const agents = [...new Set(rows.map(row => row.agent_name))];
+  res.set('Cache-Control','no-store').json({ agents, rows: rows.filter(row => row.store_code) });
 }));
 
 router.post('/routes/outside/add', authorize(ROLES.ADMIN), handle(async (req, res) => {
@@ -137,9 +150,16 @@ router.post('/routes/outside/add', authorize(ROLES.ADMIN), handle(async (req, re
     await client.query('BEGIN');
     await client.query('LOCK TABLE public.sales_routes IN SHARE ROW EXCLUSIVE MODE');
     const result = await client.query(
-      'INSERT INTO public.sales_routes (tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file) ' +
-      'SELECT tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file FROM (' +
-      outsideRoutes + ') available WHERE store_code=$1 AND agent_name=$2 RETURNING id', [store_code,agent_name]);
+      outsideRoutes + `, selected AS (SELECT * FROM available WHERE store_code=$1 AND agent_name=$2),
+accepted AS (
+ UPDATE public.sales_routes r SET source_file='SODA_MANUAL_SALES',updated_at=now()
+ FROM selected s WHERE r.id=s.pending_id RETURNING r.id
+), added AS (
+ INSERT INTO public.sales_routes (tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file)
+ SELECT tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file
+ FROM selected WHERE pending_id IS NULL RETURNING id
+)
+SELECT id FROM accepted UNION ALL SELECT id FROM added`, [store_code,agent_name]);
     await client.query('COMMIT');
     if (!result.rowCount) return res.status(409).json({ message: 'ТТ уже додано або дані змінилися. Оновіть список.' });
     salesResponseCache.invalidate('laska');
