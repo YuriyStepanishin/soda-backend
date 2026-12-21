@@ -24,13 +24,15 @@ const config = (req, res) => {
   if (!c) res.status(404).json({ message: 'Невідомий довідник.' });
   return c;
 };
-const validate = (c, body) => {
+const validate = (c, body, { updating = false } = {}) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Некоректні дані');
   const result = {};
   for (const key of c.fields) {
     const v = body[key];
     if (v === undefined) continue;
     if (key === 'stop_order') {
+      // The route editor echoes legacy order values without exposing an order control.
+      if (updating && (v == null || String(v).trim() === '' || Number(v) === 0)) continue;
       if (!Number.isInteger(Number(v)) || Number(v) < 1) throw new Error('Порядок має бути додатним цілим числом');
       result[key] = Number(v);
     } else {
@@ -38,7 +40,10 @@ const validate = (c, body) => {
       result[key] = v === null ? null : v.trim().slice(0, 500);
     }
   }
-  for (const key of c.required) if (!result[key]) throw new Error('Заповніть поле ' + key);
+  for (const key of c.required) {
+    if (updating && key === 'stop_order') continue;
+    if (!result[key]) throw new Error('Заповніть поле ' + key);
+  }
   if (c.table === 'sales_routes') {
     if (body.is_seasonal !== undefined) {
       if (typeof body.is_seasonal !== 'boolean') throw new Error('Некоректне поле: is_seasonal');
@@ -174,7 +179,7 @@ router.post('/:kind', authorize(ROLES.ADMIN), handle(async (req, res) => {
 }));
 router.put('/:kind/:id', authorize(ROLES.ADMIN), handle(async (req, res) => {
   const c = config(req, res); if (!c) return;
-  const values = validate(c, req.body);
+  const values = validate(c, req.body, { updating: true });
   if (c.table === 'sales_routes' && values.store_code) {
     const match = await pool.query('SELECT 1 FROM sales WHERE store_code = $1 LIMIT 1', [values.store_code]);
     if (!match.rowCount) return res.status(400).json({ message: 'Код ТТ відсутній у базі продажів.' });
