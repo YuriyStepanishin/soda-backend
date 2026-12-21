@@ -122,8 +122,10 @@ FROM fresh f JOIN reps r USING(rep)
 UNION ALL
 SELECT r.tenant_id,r.agent_name,r.store_code,r.store_name,r.route_code,r.stop_order,r.match_status,r.source_file,
  c.last_sale,r.id
-FROM public.sales_routes r JOIN (SELECT code,max(sale_date)::date::text last_sale FROM candidates GROUP BY code) c
- ON c.code=btrim(r.store_code)
+FROM public.sales_routes r JOIN (
+ SELECT c.code,p.agent,max(c.sale_date)::date::text last_sale
+ FROM candidates c JOIN reps p USING(rep) GROUP BY c.code,p.agent
+) c ON c.code=btrim(r.store_code) AND c.agent=btrim(r.agent_name)
 WHERE r.tenant_id='LASKA' AND r.source_file='SODA_AUTO_SALES' AND r.match_status='pending'
  AND nullif(btrim(r.route_day),'') IS NULL AND NOT r.is_seasonal
  AND NOT EXISTS (SELECT FROM public.sales_routes x WHERE x.tenant_id=r.tenant_id AND x.id<>r.id AND btrim(x.store_code)=c.code)
