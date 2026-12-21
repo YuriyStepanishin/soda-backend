@@ -144,7 +144,10 @@ FROM (SELECT tenant_id,agent_name,store_code,store_name,route_code,last_sale,pen
 }));
 
 router.post('/routes/outside/add', authorize(ROLES.ADMIN), handle(async (req, res) => {
-  const { store_code, agent_name } = req.body ?? {};
+  const { store_code, agent_name, original_agent } = req.body ?? {};
+  if (!original_agent || typeof original_agent !== 'string' || typeof req.body?.is_seasonal !== 'boolean')
+    return res.status(409).json({ message: 'Оновіть SODA, щоб відкрити редактор маршруту.' });
+  const values = validate(tables.routes, { ...req.body, stop_order: 1 });
   if (!store_code || !agent_name || typeof store_code !== 'string' || typeof agent_name !== 'string')
     return res.status(400).json({ message: 'Виберіть торгову точку.' });
   const client = await pool.connect();
@@ -152,16 +155,23 @@ router.post('/routes/outside/add', authorize(ROLES.ADMIN), handle(async (req, re
     await client.query('BEGIN');
     await client.query('LOCK TABLE public.sales_routes IN SHARE ROW EXCLUSIVE MODE');
     const result = await client.query(
-      outsideRoutes + `, selected AS (SELECT * FROM available WHERE store_code=$1 AND agent_name=$2),
+      outsideRoutes + `, selected AS (
+ SELECT a.*, CASE WHEN $2=$3 THEN a.route_code ELSE
+   (SELECT min(route) FROM reps WHERE agent=$3 HAVING count(DISTINCT route)=1) END AS assigned_route
+ FROM available a WHERE a.store_code=$1 AND a.agent_name=$2 AND (a.agent_name=$3 OR EXISTS(SELECT FROM reps WHERE agent=$3))
+),
 accepted AS (
- UPDATE public.sales_routes r SET source_file='SODA_MANUAL_SALES',updated_at=now()
+ UPDATE public.sales_routes r SET source_file='SODA_MANUAL_SALES',updated_at=now(),
+ agent_name=$3,store_name=$4,route_day=nullif($5,''),is_seasonal=$6,route_code=s.assigned_route,
+ match_status=CASE WHEN $5='' THEN 'pending' ELSE 'confirmed' END
  FROM selected s WHERE r.id=s.pending_id RETURNING r.id
 ), added AS (
- INSERT INTO public.sales_routes (tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file)
- SELECT tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file
+ INSERT INTO public.sales_routes (tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file,route_day,is_seasonal)
+ SELECT tenant_id,$3,store_code,$4,assigned_route,stop_order,
+ CASE WHEN $5='' THEN 'pending' ELSE 'confirmed' END,source_file,nullif($5,''),$6
  FROM selected WHERE pending_id IS NULL RETURNING id
 )
-SELECT id FROM accepted UNION ALL SELECT id FROM added`, [store_code,agent_name]);
+SELECT id FROM accepted UNION ALL SELECT id FROM added`, [store_code,original_agent,values.agent_name,values.store_name,values.route_day,values.is_seasonal]);
     await client.query('COMMIT');
     if (!result.rowCount) return res.status(409).json({ message: 'ТТ уже додано або дані змінилися. Оновіть список.' });
     salesResponseCache.invalidate('laska');
