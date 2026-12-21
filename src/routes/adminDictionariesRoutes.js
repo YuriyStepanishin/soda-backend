@@ -88,6 +88,68 @@ function dictionaryScope(table, user, params) {
   return conditions;
 }
 
+// Compare the rolling sales window only on demand. Never write from GET or import.
+const outsideRoutes = `WITH existing AS MATERIALIZED (SELECT btrim(store_code) code FROM public.sales_routes WHERE tenant_id='LASKA'), candidates AS MATERIALIZED (
+ SELECT btrim(s.store_code) code,btrim(s.store_name) title,btrim(s.ta) rep,s.sale_date
+ FROM public.sales s
+ WHERE lower(s.tenant_id)='laska' AND s.amount>0 AND s.quantity>0
+ AND s.sale_date >= (now() AT TIME ZONE 'Europe/Kyiv')::date - 69
+ AND s.sale_date <= (now() AT TIME ZONE 'Europe/Kyiv')::date
+ AND nullif(btrim(s.store_code),'') IS NOT NULL AND btrim(s.store_code)<>'0'
+ AND nullif(btrim(s.store_name),'') IS NOT NULL AND nullif(btrim(s.ta),'') IS NOT NULL
+ AND coalesce(nullif(btrim(s.department),''),(SELECT max(btrim(a.department)) FROM public.agents a WHERE a.ta=s.ta),'') <> 'Каса'
+), fresh AS MATERIALIZED (
+ SELECT DISTINCT ON (code) code,title,rep,sale_date FROM candidates c
+ WHERE NOT EXISTS (SELECT FROM existing r WHERE r.code=c.code)
+ ORDER BY code,sale_date DESC,rep,title
+), routes AS (
+ SELECT btrim(agent_name) agent,coalesce('ПТТ-'||substring(upper(btrim(route_code)) from '^ПТТ[ -]+(VIP-[0-9]+|[0-9]+)'),btrim(route_code)) route
+ FROM public.sales_routes WHERE tenant_id='LASKA' AND match_status='confirmed'
+ AND btrim(route_code) ~ '^(ПТТ[ -]+(VIP-)?[0-9]+|Маршрут +[ЧК]-)'
+), owners AS (
+ SELECT DISTINCT ON(route) route,agent FROM routes GROUP BY route,agent ORDER BY route,count(*) DESC,agent
+), reps AS (
+ SELECT f.rep, CASE WHEN count(distinct o.route)=1 THEN min(o.route) END route,
+ coalesce(min(o.agent),f.rep) agent FROM (SELECT DISTINCT rep FROM fresh) f
+ LEFT JOIN owners o ON f.rep=o.agent OR starts_with(f.rep,o.agent||' ')
+ GROUP BY f.rep
+)
+SELECT 'LASKA' AS tenant_id,r.agent AS agent_name,f.code AS store_code,f.title AS store_name,r.route AS route_code,
+ 1 AS stop_order,'pending' AS match_status,'SODA_MANUAL_SALES' AS source_file, f.sale_date::date::text AS last_sale
+FROM fresh f JOIN reps r USING(rep)
+`;
+
+router.get('/routes/outside', handle(async (req, res) => {
+  const params = [];
+  const where = dictionaryScope('sales_routes', req.user, params);
+  const { rows } = await pool.query(
+    'SELECT store_code,store_name,agent_name,route_code,last_sale FROM (' + outsideRoutes +
+    ') sales_routes WHERE ' + where.join(' AND ') + ' ORDER BY last_sale DESC,store_code', params);
+  res.set('Cache-Control','no-store').json({ rows });
+}));
+
+router.post('/routes/outside/add', authorize(ROLES.ADMIN), handle(async (req, res) => {
+  const { store_code, agent_name } = req.body ?? {};
+  if (!store_code || !agent_name || typeof store_code !== 'string' || typeof agent_name !== 'string')
+    return res.status(400).json({ message: 'Виберіть торгову точку.' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('LOCK TABLE public.sales_routes IN SHARE ROW EXCLUSIVE MODE');
+    const result = await client.query(
+      'INSERT INTO public.sales_routes (tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file) ' +
+      'SELECT tenant_id,agent_name,store_code,store_name,route_code,stop_order,match_status,source_file FROM (' +
+      outsideRoutes + ') available WHERE store_code=$1 AND agent_name=$2 RETURNING id', [store_code,agent_name]);
+    await client.query('COMMIT');
+    if (!result.rowCount) return res.status(409).json({ message: 'ТТ уже додано або дані змінилися. Оновіть список.' });
+    salesResponseCache.invalidate('laska');
+    res.status(201).json(result.rows[0]);
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally { client.release(); }
+}));
+
 router.get('/:kind/filters', handle(async (req, res) => {
   const c = config(req, res); if (!c) return;
   const allowed = c.fields.filter(f => f !== 'product_name' && f !== 'store_name' && f !== 'stop_order' && f !== 'store_code');
