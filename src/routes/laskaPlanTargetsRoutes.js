@@ -54,6 +54,52 @@ const rosterSql = `WITH active AS (
 SELECT coalesce(a.name,'') AS name,coalesce(a.department,'') AS department,r.code,r.title
 FROM roster r FULL JOIN active a USING(name) ORDER BY r.code NULLS LAST,a.name`;
 
+const categorySql = `CASE t.category
+  WHEN 'Морозиво Ласка' THEN manufacturer='LASKA' AND group_name='Морозиво та лід'
+  WHEN 'Н/ф Ласка' THEN manufacturer='LASKA' AND (group_name='Напівфабрикати' OR tm='Домашня робота')
+  WHEN 'Салати Кристал' THEN tm='Кристал' AND subgroup='Овочеві салати'
+  WHEN 'Пресерви' THEN tm='Кристал' AND subgroup='Пресерви'
+  WHEN 'Аква Фрост' THEN manufacturer='АКВАФРОСТ'
+  -- Inferred from the Dec 20 reports for 04/05/07/12/17. Confirm exclusions before payroll.
+  WHEN 'Виробництво' THEN tm='Кристал' AND subgroup IN ('Солена й оброблена риба','Соуси та майонез')
+    AND product_code NOT IN ('00-Х0501073','00-Х0504037','00-Х0504144','00-Х0505002')
+  WHEN 'LIMO · 4 види вареників' THEN product_code IN ('00-Х0505060','000000Ж9609','000000Ц2720','00-Х0506633')
+  WHEN 'Макей' THEN manufacturer='MAKEY' OR tm='Макей'
+  WHEN 'LIMO' THEN tm='LIMO'
+  ELSE true END`;
+const outletSql = `WITH dates AS (
+ SELECT (now() AT TIME ZONE 'Europe/Kyiv')::date AS today
+), products AS (
+ SELECT DISTINCT ON (product_code) product_code,tm,manufacturer,group_name,subgroup
+ FROM public.products ORDER BY product_code,id DESC
+), lines AS MATERIALIZED (
+ SELECT s.sale_date,s.store_name,s.store_code,s.product_code,s.weight,s.amount,s.quantity,CASE WHEN p.manufacturer='LIMO' OR s.tm='LIMO' THEN 'LIMO' ELSE p.tm END AS tm,p.manufacturer,p.group_name,p.subgroup
+ FROM public.sales s LEFT JOIN products p USING(product_code) CROSS JOIN dates
+ WHERE s.ta=$1 AND s.sale_date>=date_trunc('month',today::timestamp)::date-70 AND s.sale_date<today+1
+), routes AS (
+ SELECT store_code,max(store_name) name,string_agg(distinct route_day,', ') days,min(stop_order) pos
+ FROM public.sales_routes
+ WHERE 'ПТТ-' || substring(upper(trim(route_code)) from '^ПТТ[ -]+(VIP-[0-9]+|[0-9]+)')=$2
+ GROUP BY store_code
+), debts AS (
+ SELECT store_code,sum(balance)::float8 debt FROM public.laska_receivables
+ WHERE shipped_days>=14 AND ('ПТТ-' || substring(upper(trim(route)) from '^ПТТ[ -]+(VIP-[0-9]+|[0-9]+)')=$2 OR (route IS NULL AND agent=$1))
+ GROUP BY store_code
+), amounts AS (
+ SELECT store_code,category,
+ sum(v) filter(where sale_date<date_trunc('month',today::timestamp)) history,
+ sum(v) filter(where sale_date>=date_trunc('month',today::timestamp)) actual
+ FROM lines CROSS JOIN dates CROSS JOIN unnest($3::text[]) t(category)
+ CROSS JOIN LATERAL (select case when category='Пресерви' then quantity else weight end v) volumes
+ WHERE ${categorySql}
+ GROUP BY store_code,category
+), points AS (SELECT store_code,max(store_name) title FROM lines GROUP BY store_code)
+SELECT coalesce(r.name,p.title) name,r.days,d.debt,
+ (select max(report_date)::text from public.laska_receivables_sync) as "debtDate",
+ jsonb_object_agg(category,jsonb_build_array(coalesce(history,0),coalesce(actual,0))) vals
+FROM amounts a JOIN points p USING(store_code) LEFT JOIN routes r USING(store_code) LEFT JOIN debts d USING(store_code)
+GROUP BY a.store_code,r.name,p.title,r.days,d.debt,r.pos ORDER BY r.pos,p.title`;
+
 const executionSql = `WITH dates AS (
  SELECT (now() AT TIME ZONE 'Europe/Kyiv')::date AS today
 ), products AS (
@@ -69,17 +115,7 @@ const executionSql = `WITH dates AS (
  FROM public.laska_plan_targets WHERE agent_plans ? $2 OR agent_plans ? $1
 ), stores AS (
  SELECT t.id,l.store_code,sum(weight) kg,sum(amount) grn,sum(quantity) pcs,count(distinct product_code) sku
- FROM targets t JOIN lines l ON (t.brand='' OR t.brand=l.tm) AND CASE t.category
-  WHEN 'Морозиво Ласка' THEN manufacturer='LASKA' AND group_name='Морозиво та лід'
-  WHEN 'Н/ф Ласка' THEN manufacturer='LASKA' AND (group_name='Напівфабрикати' OR tm='Домашня робота')
-  WHEN 'Салати Кристал' THEN tm='Кристал' AND subgroup='Овочеві салати'
-  WHEN 'Пресерви' THEN tm='Кристал' AND subgroup='Пресерви'
-  WHEN 'Аква Фрост' THEN manufacturer='АКВАФРОСТ'
-  -- Inferred from the Dec 20 reports for 04/05/07/12/17. Confirm exclusions before payroll.
-  WHEN 'Виробництво' THEN tm='Кристал' AND subgroup IN ('Солена й оброблена риба','Соуси та майонез')
-    AND product_code NOT IN ('00-Х0501073','00-Х0504037','00-Х0504144','00-Х0505002')
-  WHEN 'LIMO · 4 види вареників' THEN product_code IN ('00-Х0505060','000000Ж9609','000000Ц2720','00-Х0506633')
-  ELSE true END
+ FROM targets t JOIN lines l ON (t.brand='' OR t.brand=l.tm) AND ${categorySql}
  GROUP BY t.id,l.store_code
 )
 SELECT t.id,t.label,t.metric,t.target::float8 AS target,t.category AS scope,t.mode AS "bonusMode",t.bonus::float8 AS bonus,
@@ -107,6 +143,13 @@ router.get('/execution', async (req, res) => {
   const keys = new Set(assigned.map(r => r.key));
   const options = roster.filter(r => keys.has(r.code) || keys.has(r.name));
   const selected = options.find(r => (r.code || r.name) === req.query.key) ?? options[0];
+  if (req.query.outlets === '1') {
+    if (!selected?.name || req.query.key !== (selected.code || selected.name))
+      return res.status(403).json({message:'Територія недоступна'});
+    const categories = [...scopes.slice(0,7), 'Макей', 'LIMO'];
+    const { rows: outlets } = await pool.query(outletSql,[selected.name,selected.code || selected.name,categories]);
+    return res.json({ categories, outlets });
+  }
   const facts = selected
     ? (await pool.query(executionSql, [selected.name, selected.code || selected.name])).rows
     : [];
