@@ -59,12 +59,12 @@ const executionSql = `WITH dates AS (
  SELECT DISTINCT ON (product_code) product_code,tm,manufacturer,group_name,subgroup
  FROM public.products ORDER BY product_code,id DESC
 ), lines AS MATERIALIZED (
- SELECT s.store_code,s.product_code,s.weight,s.amount,s.quantity,CASE WHEN p.manufacturer='LIMO' OR s.tm='LIMO' THEN 'LIMO' ELSE p.tm END AS tm,p.manufacturer,p.group_name,p.subgroup
+ SELECT s.sale_date,s.store_code,s.product_code,s.weight,s.amount,s.quantity,CASE WHEN p.manufacturer='LIMO' OR s.tm='LIMO' THEN 'LIMO' ELSE p.tm END AS tm,p.manufacturer,p.group_name,p.subgroup
  FROM public.sales s LEFT JOIN products p USING(product_code) CROSS JOIN dates
  WHERE s.ta=$1 AND s.sale_date>=date_trunc('month',today::timestamp)::date AND s.sale_date<today+1
 ), targets AS (
  SELECT id,label,metric,threshold,brand,display_order,coalesce(agent_plans->>$2,agent_plans->>$1)::numeric AS target,
- kpi_scope AS category
+ kpi_bonus AS bonus,kpi_scope AS category
  FROM public.laska_plan_targets WHERE agent_plans ? $2 OR agent_plans ? $1
 ), stores AS (
  SELECT t.id,l.store_code,sum(weight) kg,sum(amount) grn,sum(quantity) pcs,count(distinct product_code) sku
@@ -81,7 +81,11 @@ const executionSql = `WITH dates AS (
   ELSE true END
  GROUP BY t.id,l.store_code
 )
-SELECT t.id,t.label,t.metric,t.target::float8 AS target,
+SELECT t.id,t.label,t.metric,t.target::float8 AS target,t.category AS scope,t.bonus::float8 AS bonus,
+ (SELECT sum(amount)::float8 FROM lines) AS turnover,
+ (SELECT max(sale_date)::date::text FROM lines) AS latest,
+ (SELECT (turnover_rates->'agents'->>$1)::float8 FROM public.laska_plan_targets WHERE turnover_rates IS NOT NULL LIMIT 1) AS rate,
+ sum(s.grn)::float8 AS revenue,
  CASE WHEN NOT EXISTS(SELECT 1 FROM lines) THEN NULL ELSE coalesce(CASE t.metric
   WHEN 'kg' THEN sum(s.kg) WHEN 'pcs' THEN sum(s.pcs) WHEN 'grn' THEN sum(s.grn)
   WHEN 'total_sku' THEN (SELECT count(distinct product_code) FROM lines WHERE t.brand='' OR tm=t.brand)
@@ -90,7 +94,7 @@ SELECT t.id,t.label,t.metric,t.target::float8 AS target,
    WHEN 'tt_from_pcs' THEN s.pcs>=t.threshold WHEN 'tt_from_sku' THEN s.sku>=t.threshold
    ELSE true END) END,0)::float8 END AS actual
 FROM targets t LEFT JOIN stores s USING(id)
-GROUP BY t.id,t.label,t.metric,t.target,t.threshold,t.display_order,t.brand ORDER BY t.display_order`;
+GROUP BY t.id,t.label,t.metric,t.target,t.threshold,t.display_order,t.brand,t.category,t.bonus ORDER BY t.display_order`;
 
 router.get('/execution', async (req, res) => {
   const { rows } = await pool.query(rosterSql);
@@ -105,7 +109,17 @@ router.get('/execution', async (req, res) => {
   const facts = selected
     ? (await pool.query(executionSql, [selected.name, selected.code || selected.name])).rows
     : [];
-  res.json({ options, selected: selected?.code || selected?.name || '', facts });
+  const financial = ['admin','manager','agent'].includes(req.user.role);
+  const rate = financial ? facts[0]?.rate ?? null : null;
+  const turnover = facts[0]?.turnover ?? null;
+  const latest = facts[0]?.latest ?? null;
+  for (const fact of facts) {
+    delete fact.rate;
+    delete fact.latest;
+    delete fact.turnover;
+    if (!financial) { delete fact.bonus; delete fact.revenue; }
+  }
+  res.json({ options, selected: selected?.code || selected?.name || '', facts, rate, turnover, latest, financial });
 });
 
 router.get('/agents', async(req,res)=>{
