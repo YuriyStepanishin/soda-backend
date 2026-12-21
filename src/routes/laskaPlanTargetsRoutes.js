@@ -16,6 +16,7 @@ const commission = z.object({
 const plan = z.object({
   id: z.uuid(), label: z.string().trim().min(1).max(160),
   scope: z.enum(['', ...scopes]),
+  bonusMode: z.enum(['kpi','percent']).optional(),
   bonus: z.number().finite().min(0).max(1e12).nullable(),
   metric, threshold: z.number().finite().min(0).default(0),
   brand: z.string().trim().max(160).default(''),
@@ -64,7 +65,7 @@ const executionSql = `WITH dates AS (
  WHERE s.ta=$1 AND s.sale_date>=date_trunc('month',today::timestamp)::date AND s.sale_date<today+1
 ), targets AS (
  SELECT id,label,metric,threshold,brand,display_order,coalesce(agent_plans->>$2,agent_plans->>$1)::numeric AS target,
- kpi_bonus AS bonus,kpi_scope AS category
+ coalesce(bonus_mode,CASE WHEN kpi_scope='LIMO' THEN 'percent' ELSE 'kpi' END) AS mode,kpi_bonus AS bonus,kpi_scope AS category
  FROM public.laska_plan_targets WHERE agent_plans ? $2 OR agent_plans ? $1
 ), stores AS (
  SELECT t.id,l.store_code,sum(weight) kg,sum(amount) grn,sum(quantity) pcs,count(distinct product_code) sku
@@ -81,11 +82,11 @@ const executionSql = `WITH dates AS (
   ELSE true END
  GROUP BY t.id,l.store_code
 )
-SELECT t.id,t.label,t.metric,t.target::float8 AS target,t.category AS scope,t.bonus::float8 AS bonus,
+SELECT t.id,t.label,t.metric,t.target::float8 AS target,t.category AS scope,t.mode AS "bonusMode",t.bonus::float8 AS bonus,
  (SELECT sum(amount)::float8 FROM lines) AS turnover,
  (SELECT max(sale_date)::date::text FROM lines) AS latest,
  (SELECT (turnover_rates->'agents'->>$1)::float8 FROM public.laska_plan_targets WHERE turnover_rates IS NOT NULL LIMIT 1) AS rate,
- sum(s.grn)::float8 AS revenue,
+ CASE WHEN EXISTS(SELECT 1 FROM lines) THEN coalesce(sum(s.grn),0)::float8 END AS revenue,
  CASE WHEN NOT EXISTS(SELECT 1 FROM lines) THEN NULL ELSE coalesce(CASE t.metric
   WHEN 'kg' THEN sum(s.kg) WHEN 'pcs' THEN sum(s.pcs) WHEN 'grn' THEN sum(s.grn)
   WHEN 'total_sku' THEN (SELECT count(distinct product_code) FROM lines WHERE t.brand='' OR tm=t.brand)
@@ -94,7 +95,7 @@ SELECT t.id,t.label,t.metric,t.target::float8 AS target,t.category AS scope,t.bo
    WHEN 'tt_from_pcs' THEN s.pcs>=t.threshold WHEN 'tt_from_sku' THEN s.sku>=t.threshold
    ELSE true END) END,0)::float8 END AS actual
 FROM targets t LEFT JOIN stores s USING(id)
-GROUP BY t.id,t.label,t.metric,t.target,t.threshold,t.display_order,t.brand,t.category,t.bonus ORDER BY t.display_order`;
+GROUP BY t.id,t.label,t.metric,t.target,t.threshold,t.display_order,t.brand,t.category,t.mode,t.bonus ORDER BY t.display_order`;
 
 router.get('/execution', async (req, res) => {
   const { rows } = await pool.query(rosterSql);
@@ -128,7 +129,7 @@ router.get('/agents', async(req,res)=>{
   res.json({rows});
 });
 router.get('/', async(req,res)=>{
-  const {rows}=await pool.query('SELECT id,label,metric,kpi_scope AS scope,kpi_bonus::float8 AS bonus, turnover_rates AS rates,threshold::float8,brand,display_order AS "displayOrder",agent_plans AS "agentPlans" FROM public.laska_plan_targets ORDER BY display_order,id');
+  const {rows}=await pool.query('SELECT id,label,metric,coalesce(bonus_mode,CASE WHEN kpi_scope=\'LIMO\' THEN \'percent\' ELSE \'kpi\' END) AS "bonusMode",kpi_scope AS scope,kpi_bonus::float8 AS bonus, turnover_rates AS rates,threshold::float8,brand,display_order AS "displayOrder",agent_plans AS "agentPlans" FROM public.laska_plan_targets ORDER BY display_order,id');
   const rates = rows.find(row => row.rates)?.rates ?? { agents: {}, supervisor: null };
   for (const row of rows) delete row.rates;
   if (['admin','manager'].includes(req.user.role)) return res.json({ rows, rates, scopes });
@@ -152,6 +153,8 @@ router.put('/', async(req,res)=>{
   if (Array.isArray(req.body)) return res.status(409).json({message:'Оновіть сторінку перед збереженням планів і ставок.'});
   const parsed=z.object({rows:z.array(plan).min(1).max(100),rates:commission}).safeParse(req.body);
   if(!parsed.success) return res.status(400).json({message:'Некоректні планові показники'});
+  if (parsed.data.rows.some(row => row.bonusMode === 'percent' && row.bonus > 100))
+    return res.status(400).json({message:'Ставка у відсотках не може перевищувати 100.'});
   const client=await pool.connect();
   try{
     await client.query('BEGIN');
@@ -159,7 +162,7 @@ router.put('/', async(req,res)=>{
     await client.query('DELETE FROM public.laska_plan_targets');
     for(const [index,row] of parsed.data.rows.entries()){
       // Store the shared commission schedule once, alongside the first indicator.
-      await client.query('INSERT INTO public.laska_plan_targets(id,label,metric,threshold,brand,display_order,agent_plans,kpi_bonus,turnover_rates,kpi_scope) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::jsonb,$10)',[row.id,row.label,row.metric,row.threshold,row.brand,row.displayOrder,JSON.stringify(row.agentPlans),row.bonus,index === 0 ? JSON.stringify(parsed.data.rates) : null,row.scope]);
+      await client.query('INSERT INTO public.laska_plan_targets(id,label,metric,threshold,brand,display_order,agent_plans,kpi_bonus,turnover_rates,kpi_scope,bonus_mode) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::jsonb,$10,$11)',[row.id,row.label,row.metric,row.threshold,row.brand,row.displayOrder,JSON.stringify(row.agentPlans),row.bonus,index === 0 ? JSON.stringify(parsed.data.rates) : null,row.scope,row.bonusMode ?? (row.scope==='LIMO' ? 'percent' : 'kpi')]);
     }
     await client.query('COMMIT');
     res.json({success:true});
