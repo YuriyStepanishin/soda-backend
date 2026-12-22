@@ -1,3 +1,4 @@
+import { syncWeeklyPrice } from './laskaWeeklyPrice.js';
 import { processGoogleDriveImports } from './olgatorgProcessGoogleDriveImports.js';
 import { processLaskaGoogleDriveImports } from './laskaProcessGoogleDriveImports.js';
 import { scheduleImport } from '../utils/scheduleImport.js';
@@ -11,6 +12,15 @@ export const registerImportSchedules = () => {
   const timezone = process.env.DB_TIMEZONE;
   const startedAt = new Date();
   process.env.TZ = process.env.TZ || timezone;
+
+  scheduleImport({
+    enabled: Boolean(process.env.LASKA_DICTIONARIES_FOLDER_ID)
+      && isEnabled(process.env.LASKA_WEEKLY_PRICE_CRON_ENABLED, 'true'),
+    schedule: '*/5 * * * *',
+    timezone: timezone || 'Europe/Kyiv',
+    label: 'LASKA Weekly Price',
+    run: syncWeeklyPrice,
+  });
 
   scheduleImport({
     enabled: isEnabled(process.env.LASKA_RECEIVABLES_CRON_ENABLED, 'true'),
