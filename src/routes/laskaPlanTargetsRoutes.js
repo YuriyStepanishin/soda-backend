@@ -28,12 +28,17 @@ router.use(validateSalesTenantHeader, authenticate, resolveSalesTenant(), (req,r
   res.set('Cache-Control','no-store');
   next();
 });
+// Invoices are issued one day ahead. Keep the current month's KPI until midnight in Kyiv.
+const kyivDay = `(now() AT TIME ZONE 'Europe/Kyiv')::date`;
+const endExclusive = `least(${kyivDay} + 2,
+  (date_trunc('month', ${kyivDay}::timestamp) + interval '1 month')::date)`;
+
 // Keep every territory, even when its principal rep has no recent sales.
 const rosterSql = `WITH active AS (
  SELECT trim(ta) AS name, max(nullif(trim(department),'')) AS department
  FROM public.sales
- WHERE sale_date >= (now() AT TIME ZONE 'Europe/Kyiv')::date - 27
- AND sale_date < (now() AT TIME ZONE 'Europe/Kyiv')::date + 1
+ WHERE sale_date >= ${endExclusive} - 28
+ AND sale_date < ${endExclusive}
  AND amount > 0 AND nullif(trim(ta),'') IS NOT NULL
  GROUP BY trim(ta)
  HAVING bool_or(coalesce(trim(department),'') <> 'Каса')
@@ -68,14 +73,14 @@ const categorySql = `CASE t.category
   WHEN 'LIMO' THEN tm='LIMO'
   ELSE true END`;
 const outletSql = `WITH dates AS (
- SELECT (now() AT TIME ZONE 'Europe/Kyiv')::date AS today
+ SELECT ${kyivDay} AS today
 ), products AS (
  SELECT DISTINCT ON (product_code) product_code,tm,manufacturer,group_name,subgroup
  FROM public.products ORDER BY product_code,id DESC
 ), lines AS MATERIALIZED (
  SELECT s.sale_date,s.store_name,s.store_code,s.product_code,s.weight,s.amount,s.quantity,CASE WHEN p.manufacturer='LIMO' OR s.tm='LIMO' THEN 'LIMO' ELSE p.tm END AS tm,p.manufacturer,p.group_name,p.subgroup
  FROM public.sales s LEFT JOIN products p USING(product_code) CROSS JOIN dates
- WHERE s.ta=$1 AND s.sale_date>=date_trunc('month',today::timestamp)::date-70 AND s.sale_date<today+1
+ WHERE s.ta=$1 AND s.sale_date>=date_trunc('month',today::timestamp)::date-70 AND s.sale_date < ${endExclusive}
 ), routes AS (
  SELECT store_code,max(store_name) name,string_agg(distinct route_day,', ') days,min(stop_order) pos
  FROM public.sales_routes
@@ -96,14 +101,14 @@ FROM amounts a JOIN points p USING(store_code) LEFT JOIN routes r USING(store_co
 GROUP BY a.store_code,r.name,p.title,r.days,r.pos ORDER BY r.pos,p.title`;
 
 const executionSql = `WITH dates AS (
- SELECT (now() AT TIME ZONE 'Europe/Kyiv')::date AS today
+ SELECT ${kyivDay} AS today
 ), products AS (
  SELECT DISTINCT ON (product_code) product_code,tm,manufacturer,group_name,subgroup
  FROM public.products ORDER BY product_code,id DESC
 ), lines AS MATERIALIZED (
  SELECT s.sale_date,s.store_code,s.product_code,s.weight,s.amount,s.quantity,CASE WHEN p.manufacturer='LIMO' OR s.tm='LIMO' THEN 'LIMO' ELSE p.tm END AS tm,p.manufacturer,p.group_name,p.subgroup
  FROM public.sales s LEFT JOIN products p USING(product_code) CROSS JOIN dates
- WHERE s.ta=$1 AND s.sale_date>=date_trunc('month',today::timestamp)::date AND s.sale_date<today+1
+ WHERE s.ta=$1 AND s.sale_date>=date_trunc('month',today::timestamp)::date AND s.sale_date < ${endExclusive}
 ), targets AS (
  SELECT id,label,metric,threshold,brand,display_order,coalesce(agent_plans->>$2,agent_plans->>$1)::numeric AS target,
  coalesce(bonus_mode,CASE WHEN kpi_scope='LIMO' THEN 'percent' ELSE 'kpi' END) AS mode,kpi_bonus AS bonus,kpi_scope AS category
