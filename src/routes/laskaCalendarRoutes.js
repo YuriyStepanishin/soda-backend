@@ -1,3 +1,4 @@
+import { visibleAgent } from '../utils/laskaAgentOptions.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { ROLES } from '../constants/roles.js';
@@ -146,7 +147,7 @@ router.get('/filters', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR), 
   if (!parsed.success) return res.status(400).json({ message: 'Некоректні параметри календаря.' });
   try {
     const { rows: agents } = await pool.query(availableAgentsSql, [...scopeFor(req.user), parsed.data.includeSeasonal]);
-    return res.json({ agents });
+    return res.json({ agents: agents.filter(a => visibleAgent(a.name)) });
   } catch (error) {
     return next(error);
   }
@@ -166,7 +167,7 @@ router.get('/', authorize(ROLES.ADMIN, ROLES.MANAGER, ROLES.SUPERVISOR, ROLES.AG
 
   try {
     const { rows: allowed } = await pool.query(availableAgentsSql, [...scope, includeSeasonal]);
-    const agents = department ? allowed.filter(item => item.departments.includes(department)) : allowed;
+    const agents = allowed.filter(item => visibleAgent(item.name) && (!department || item.departments.includes(department)));
     const selected = agent ? agents.find(item => item.id === agent) : agents[0];
     if (agent && !selected) return res.status(403).json({ message: 'Цей маршрут недоступний.' });
     const stores = selected && !isWeekend

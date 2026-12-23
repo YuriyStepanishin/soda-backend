@@ -1,3 +1,4 @@
+import { visibleAgent } from '../utils/laskaAgentOptions.js';
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
@@ -111,7 +112,7 @@ router.get('/filters', async (req, res) => {
      ) available ORDER BY department, agent_name`,
     scopeParameters(req.user),
   );
-  res.json({ rows });
+  res.json({ rows: rows.filter(r => visibleAgent(r.agent_name)) });
 });
 
 const filteredReports = `FROM public.laska_photo_reports

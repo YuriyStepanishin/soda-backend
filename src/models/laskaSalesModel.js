@@ -1,3 +1,4 @@
+import { visibleAgent } from '../utils/laskaAgentOptions.js';
 import { getPool } from '../db/index.js';
 import { vmdAggregate } from '../utils/reportVmd.js';
 import { buildDailySalesQuery } from '../utils/dailySalesQuery.js';
@@ -530,7 +531,7 @@ export const getSalesByDaysFilters = async (req) => {
     const result = await laskaPool.query(
       `SELECT DISTINCT ${filter.column} AS value FROM ${filter.table} ${filter.where} ORDER BY value`, filter.params,
     );
-    return [key, result.rows.map(row => row.value).filter(Boolean)];
+    return [key, result.rows.map(row => row.value).filter(v => v && (key !== 'agents' || visibleAgent(v)))];
   }));
   return Object.fromEntries(entries);
 };
@@ -1042,7 +1043,7 @@ export const getRouteHistoryFilters = async (query) => {
   `,
     params,
   );
-  return result.rows;
+  return result.rows.filter(row => visibleAgent(row.agent));
 };
 
 export const getFilters = async (query, user) => {
@@ -1080,7 +1081,7 @@ export const getFilters = async (query, user) => {
     const filter = buildLaskaWhere(query);
     const aggregate = queries.map(([key, column]) => `array_agg(DISTINCT ${column} ORDER BY ${column}) AS ${key}`).join(', ');
     const result = await laskaPool.query(`SELECT ${aggregate} FROM public.sales_laska ${filter.where}`, filter.params);
-    return Object.fromEntries(queries.map(([key]) => [key, (result.rows[0]?.[key] || []).filter(Boolean)]));
+    return Object.fromEntries(queries.map(([key]) => [key, (result.rows[0]?.[key] || []).filter(v => v && (key !== 'agents' || visibleAgent(v)))]));
   }
   const results = await Promise.all(
     queries.map(([key, column]) => {
@@ -1094,7 +1095,7 @@ export const getFilters = async (query, user) => {
   return Object.fromEntries(
     queries.map(([key], index) => [
       key,
-      results[index].rows.map((row) => row.value).filter(Boolean),
+      results[index].rows.map((row) => row.value).filter(v => v && (key !== 'agents' || visibleAgent(v))),
     ]),
   );
 };

@@ -1,3 +1,4 @@
+import { visibleAgent } from '../utils/laskaAgentOptions.js';
 
 import { ROLES } from '../constants/roles.js';
 
@@ -192,7 +193,7 @@ export const getFastRouteHistory = async ({ pool, query, user }) => {
         withoutHistory: stores.rows.filter((row) => !row.has_recent_sales).length },
       filters: {
         departments: [...new Set(filters.rows.map((row) => row.department).filter(Boolean))],
-        agents: [...new Set(filters.rows.map((row) => row.agent).filter(Boolean))],
+        agents: [...new Set(filters.rows.map((row) => row.agent).filter(name => name && visibleAgent(name)))],
         route: [...new Set(filters.rows.map((row) => row.route).filter(Boolean))].join(', '),
       },
       stores: stores.rows.map((row) => ({

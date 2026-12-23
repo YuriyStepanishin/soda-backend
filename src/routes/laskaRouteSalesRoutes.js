@@ -1,3 +1,4 @@
+import { visibleAgent } from '../utils/laskaAgentOptions.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { ROLES } from '../constants/roles.js';
@@ -142,7 +143,8 @@ router.get(['/', '/groups'], authorize(ROLES.ADMIN,ROLES.MANAGER,ROLES.SUPERVISO
  if(filterDepartment && ![ROLES.ADMIN,ROLES.MANAGER].includes(role)) return res.status(403).json({message:'Вибір відділу недоступний.'});
  const scope=[role,representative||'',(departments?.length?departments:[department]).filter(Boolean).map(v=>v.trim())];
  try {
-  const {rows:agents}=await pool.query(`SELECT agent_key AS id,min(agent_name) AS name,array_agg(DISTINCT department) AS departments FROM (${allowed}) a GROUP BY 1 ORDER BY 2`,[...scope,'','']);
+  const {rows:allAgents}=await pool.query(`SELECT agent_key AS id,min(agent_name) AS name,array_agg(DISTINCT department) AS departments FROM (${allowed}) a GROUP BY 1 ORDER BY 2`,[...scope,'','']);
+  const agents=allAgents.filter(a=>visibleAgent(a.name));
   if(agent && !agents.some(a=>a.id===agent && (!filterDepartment || a.departments.includes(filterDepartment)))) return res.status(403).json({message:'Маршрут недоступний.'});
   const selected=agent||agents.find(a=>!filterDepartment||a.departments.includes(filterDepartment))?.id||'';
   const params = [...scope,filterDepartment,selected,group,metric];

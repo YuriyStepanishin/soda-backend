@@ -1,3 +1,4 @@
+import { visibleAgent } from '../utils/laskaAgentOptions.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { getPool } from '../db/index.js';
@@ -141,7 +142,7 @@ router.get('/execution', async (req, res) => {
     : rows;
   const { rows: assigned } = await pool.query('SELECT DISTINCT jsonb_object_keys(agent_plans) AS key FROM public.laska_plan_targets');
   const keys = new Set(assigned.map(r => r.key));
-  const options = roster.filter(r => keys.has(r.code) || keys.has(r.name));
+  const options = roster.filter(r => visibleAgent(r.name) && (keys.has(r.code) || keys.has(r.name)));
   const selected = options.find(r => (r.code || r.name) === req.query.key) ?? options[0];
   if (req.query.outlets === '1') {
     if (!selected?.name || req.query.key !== (selected.code || selected.name))
@@ -169,7 +170,7 @@ router.get('/execution', async (req, res) => {
 router.get('/agents', async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role)) return res.status(403).json({message:'Доступ заборонено'});
   const {rows}=await pool.query(rosterSql);
-  res.json({rows});
+  res.json({rows: rows.filter(r => visibleAgent(r.name))});
 });
 router.get('/', async(req,res)=>{
   const {rows}=await pool.query('SELECT id,label,metric,coalesce(bonus_mode,CASE WHEN kpi_scope=\'LIMO\' THEN \'percent\' ELSE \'kpi\' END) AS "bonusMode",kpi_scope AS scope,kpi_bonus::float8 AS bonus, turnover_rates AS rates,threshold::float8,brand,display_order AS "displayOrder",agent_plans AS "agentPlans" FROM public.laska_plan_targets ORDER BY display_order,id');
