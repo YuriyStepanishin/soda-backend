@@ -12,6 +12,7 @@ export async function runLaskaDriveImports({
   if (!uploadsFolder) throw new Error('LASKA_UPLOADS_FOLDER_ID is not configured');
   validateArchiveConfig(uploadsFolder, archiveFolder);
   const files = [];
+  const salesFile = process.env.LASKA_SALES_FILE_NAME?.trim().toLowerCase();
   let pageToken;
   do {
     const response = await drive.files.list({
@@ -20,7 +21,9 @@ export async function runLaskaDriveImports({
       orderBy: 'modifiedTime', pageSize: 1000, pageToken,
       supportsAllDrives: true, includeItemsFromAllDrives: true,
     });
-    files.push(...(response.data.files || []).filter(file => /\.(xlsx|xls)$/i.test(file.name || '')));
+    files.push(...(response.data.files || []).filter(file =>
+      /\.(xlsx|xls)$/i.test(file.name || '') &&
+      (!salesFile || file.name.toLowerCase() === salesFile)));
     pageToken = response.data.nextPageToken;
   } while (pageToken);
 
