@@ -411,6 +411,11 @@ export const getSalesReportRows = async (groupBy, query, includeVmd = false) => 
   // ABC uses stable IDs, even when a product or store was renamed.
   const abcField = query.abc === '1' && fields.length === 1 ? fields[0] : null;
   const code = abcField === 'product' ? '"Код товара"' : abcField === 'store' ? '"Код ТТ"' : null;
+  const storeCount = abcField
+    ? `COUNT(DISTINCT COALESCE('code:' || NULLIF(TRIM("Код ТТ"::text), ''),
+        'name:' || NULLIF(TRIM("ТТ"), '')))
+        FILTER (WHERE ${numericValue('"Сумма"')} > 0)`
+    : `COUNT(DISTINCT ${STORE_EXPR})`;
   const name = expressions[0];
   if (code) {
     expressions[0] = `COALESCE('code:' || NULLIF(TRIM(${code}::text), ''), 'name:' || ${name})`;
@@ -437,7 +442,7 @@ export const getSalesReportRows = async (groupBy, query, includeVmd = false) => 
       ${dimensionSelect},
       ${code ? `MAX(${name}) AS abc_label,` : ''}
       ${groupingLevelSql} AS level,
-      COUNT(DISTINCT ${STORE_EXPR})::int AS stores,
+      ${storeCount}::int AS stores,
       ROUND(COALESCE(SUM(${numericValue('"Шт"')}), 0)::numeric, 2) AS quantity,
       ROUND(COALESCE(SUM(${numericValue('"Вес"')}), 0)::numeric, 2) AS weight,
       COUNT(DISTINCT NULLIF(TRIM("Наименование товара"), ''))::int AS sku,
@@ -1089,7 +1094,14 @@ export const getFilters = async (query, user) => {
     ['packings', '"Вес"::text'],
     ['products', '"Наименование товара"'],
   ];
-  if (query.abc === '1') queries.push(['routes', '"Маршрут"']);
+  if (query.abc === '1') {
+    queries.push(['routes', '"Маршрут"']);
+    if (query.compact === '1') {
+      for (let index = queries.length - 1; index >= 0; index--) {
+        if (['stores', 'packings', 'products'].includes(queries[index][0])) queries.splice(index, 1);
+      }
+    }
+  }
   if (user?.role === ROLES.ADMIN && Object.keys(query).every(key => ['dateFrom', 'dateTo'].includes(key))) {
     const filter = buildLaskaWhere(query);
     const aggregate = queries.map(([key, column]) => `array_agg(DISTINCT ${column} ORDER BY ${column}) AS ${key}`).join(', ');
