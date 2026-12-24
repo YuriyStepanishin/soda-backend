@@ -1111,8 +1111,21 @@ export const getFilters = async (query, user) => {
   const results = await Promise.all(
     queries.map(([key, column]) => {
       const filter = buildLaskaWhere(buildFilterFor(key));
+      // ABC selector only. Anchor activity to the latest non-future sale,
+      // independently of the historical period being analysed.
+      const activity = key === 'agents' && query.abc === '1'
+        ? ` AND "ТА" IN (
+              SELECT recent."ТА" FROM public.sales_laska recent
+              WHERE recent."Дата" >= (
+                SELECT MAX("Дата")::date - 89 FROM public.sales_laska
+                WHERE "Дата" < CURRENT_DATE + 1
+              ) AND recent."Дата" < CURRENT_DATE + 1
+              AND recent."Сумма" > 0
+              AND UPPER(TRIM(COALESCE(recent."Група", ''))) <> 'IGNORE'
+            )`
+        : '';
       return laskaPool.query(
-        `SELECT DISTINCT ${column} AS value FROM public.sales_laska ${filter.where} ORDER BY value`,
+        `SELECT DISTINCT ${column} AS value FROM public.sales_laska ${filter.where}${activity} ORDER BY value`,
         filter.params,
       );
     }),
