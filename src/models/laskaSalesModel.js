@@ -120,10 +120,10 @@ export const buildLaskaWhere = (query = {}) => {
   const addValueFilter = (key, expression) => {
     let raw = query[key];
     // JSON arrays preserve commas in outlet names. Keep legacy CSV support.
-    if (key === 'store' && typeof raw === 'string' && raw.startsWith('["')) {
+    if (['store', 'product', 'group', 'subgroup', 'tm', 'route'].includes(key) && typeof raw === 'string' && raw.startsWith('["')) {
       raw = JSON.parse(raw);
       if (!Array.isArray(raw) || !raw.every((name) => typeof name === 'string' && name.trim())) {
-        throw new Error('Invalid store filter');
+        throw new Error('Invalid sales filter');
       }
     }
     const values = normalizeFilterValues(raw);
@@ -365,6 +365,9 @@ export const getSalesDrilldown = async (groupBy, query) => {
 };
 
 const REPORT_FIELD_CONFIG = {
+  route: {
+    selectExpr: `COALESCE(NULLIF(TRIM("Маршрут"::text), ''), 'Без маршруту')`,
+  },
   group: {
     selectExpr: `COALESCE(NULLIF(TRIM("Група"), ''), 'Без групи')`,
   },
@@ -405,6 +408,13 @@ export const getSalesReportRows = async (groupBy, query, includeVmd = false) => 
     (field) => REPORT_FIELD_CONFIG[field].selectExpr,
   );
 
+  // ABC uses stable IDs, even when a product or store was renamed.
+  const abcField = query.abc === '1' && fields.length === 1 ? fields[0] : null;
+  const code = abcField === 'product' ? '"Код товара"' : abcField === 'store' ? '"Код ТТ"' : null;
+  const name = expressions[0];
+  if (code) {
+    expressions[0] = `COALESCE('code:' || NULLIF(TRIM(${code}::text), ''), 'name:' || ${name})`;
+  }
   const dimensionSelect = expressions
     .map((expression, index) => {
       const groupingExpression = expressions[index];
@@ -425,6 +435,7 @@ export const getSalesReportRows = async (groupBy, query, includeVmd = false) => 
     `
     SELECT
       ${dimensionSelect},
+      ${code ? `MAX(${name}) AS abc_label,` : ''}
       ${groupingLevelSql} AS level,
       COUNT(DISTINCT ${STORE_EXPR})::int AS stores,
       ROUND(COALESCE(SUM(${numericValue('"Шт"')}), 0)::numeric, 2) AS quantity,
@@ -451,7 +462,7 @@ export const getSalesReportRows = async (groupBy, query, includeVmd = false) => 
     return {
       dimensions,
       label:
-        row[`dimension_${row.level}`] ||
+        row.abc_label || row[`dimension_${row.level}`] ||
         effectiveFields
           .map((field, index) => row[`dimension_${index}`])
           .filter(Boolean)
@@ -1052,6 +1063,7 @@ export const getFilters = async (query, user) => {
     const keyMap = {
       departments: ['department', 'departments'],
       agents: ['ta', 'agent'],
+      routes: ['route'],
       stores: ['store', 'stores', 'storeCode'],
       brands: ['tm', 'tms', 'brands'],
       groups: ['group', 'groups'],
@@ -1077,6 +1089,7 @@ export const getFilters = async (query, user) => {
     ['packings', '"Вес"::text'],
     ['products', '"Наименование товара"'],
   ];
+  if (query.abc === '1') queries.push(['routes', '"Маршрут"']);
   if (user?.role === ROLES.ADMIN && Object.keys(query).every(key => ['dateFrom', 'dateTo'].includes(key))) {
     const filter = buildLaskaWhere(query);
     const aggregate = queries.map(([key, column]) => `array_agg(DISTINCT ${column} ORDER BY ${column}) AS ${key}`).join(', ');
