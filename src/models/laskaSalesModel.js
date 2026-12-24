@@ -12,6 +12,8 @@ const GROUPING_FIELDS = new Set(['group', 'subgroup', 'tm', 'packing']);
 
 const STORE_EXPR = `COALESCE(NULLIF(TRIM("ТТ"), ''), 'Без ТТ')`;
 
+const ABC_MANUFACTURER_EXPR = `COALESCE(NULLIF(TRIM("Виробник"), ''), 'Без виробника')`;
+
 const BRAND_EXPR = `COALESCE(NULLIF(TRIM("ТМ"), ''), 'Без ТМ')`;
 
 const HISTORY_GROUP_EXPRESSIONS = {
@@ -120,7 +122,7 @@ export const buildLaskaWhere = (query = {}) => {
   const addValueFilter = (key, expression) => {
     let raw = query[key];
     // JSON arrays preserve commas in outlet names. Keep legacy CSV support.
-    if (['store', 'product', 'group', 'subgroup', 'tm', 'route'].includes(key) && typeof raw === 'string' && raw.startsWith('["')) {
+    if (['store', 'product', 'group', 'subgroup', 'tm', 'route', 'manufacturer'].includes(key) && typeof raw === 'string' && raw.startsWith('["')) {
       raw = JSON.parse(raw);
       if (!Array.isArray(raw) || !raw.every((name) => typeof name === 'string' && name.trim())) {
         throw new Error('Invalid sales filter');
@@ -142,7 +144,7 @@ export const buildLaskaWhere = (query = {}) => {
   addValueFilter('department', '"Відділ"');
   addValueFilter('route', '"Маршрут"');
   addValueFilter('storeCode', '"Код ТТ"');
-  addValueFilter('manufacturer', '"Виробник"');
+  addValueFilter('manufacturer', query.abc === '1' ? ABC_MANUFACTURER_EXPR : '"Виробник"');
   addValueFilter('tm', '"ТМ"');
   addValueFilter('group', '"Група"');
   addValueFilter('subgroup', '"Підгрупа"');
@@ -1070,6 +1072,7 @@ export const getFilters = async (query, user) => {
       agents: ['ta', 'agent'],
       routes: ['route'],
       stores: ['store', 'stores', 'storeCode'],
+      manufacturers: ['manufacturer'],
       brands: ['tm', 'tms', 'brands'],
       groups: ['group', 'groups'],
       subgroups: ['subgroup', 'subgroups'],
@@ -1095,6 +1098,7 @@ export const getFilters = async (query, user) => {
     ['products', '"Наименование товара"'],
   ];
   if (query.abc === '1') {
+    queries.push(['manufacturers', ABC_MANUFACTURER_EXPR]);
     queries.push(['routes', '"Маршрут"']);
     if (query.compact === '1') {
       for (let index = queries.length - 1; index >= 0; index--) {
