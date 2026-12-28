@@ -96,7 +96,7 @@ const outletSql = `WITH dates AS (
  WHERE ${categorySql}
  GROUP BY store_code,category
 ), points AS (SELECT store_code,max(store_name) title FROM lines GROUP BY store_code)
-SELECT coalesce(r.name,p.title) name,r.days,
+SELECT a.store_code,coalesce(r.name,p.title) name,r.days,
  jsonb_object_agg(category,jsonb_build_array(coalesce(history,0),coalesce(actual,0))) vals
 FROM amounts a JOIN points p USING(store_code) LEFT JOIN routes r USING(store_code)
 GROUP BY a.store_code,r.name,p.title,r.days,r.pos ORDER BY r.pos,p.title`;

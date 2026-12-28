@@ -40,6 +40,7 @@ export const calendarRouteSql = `
     WHERE r.tenant_id = 'LASKA' AND ${routeAgent} = $4
   ), points AS MATERIALIZED (
     SELECT DISTINCT ON (r.store_code)
+      'ПТТ-' || substring(upper(trim(r.route_code)) from '^ПТТ[ -]+(VIP-[0-9]+|[0-9]+)') AS territory,
       r.id::text, r.store_code, r.store_name, r.agent_name, r.stop_order, r.locality_name
     ${allowedRoutes}
       AND ($7::boolean OR r.is_seasonal IS DISTINCT FROM TRUE)
