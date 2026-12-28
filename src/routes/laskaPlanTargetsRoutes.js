@@ -134,6 +134,43 @@ SELECT t.id,t.label,t.metric,t.target::float8 AS target,t.category AS scope,t.mo
 FROM targets t LEFT JOIN stores s USING(id)
 GROUP BY t.id,t.label,t.metric,t.target,t.threshold,t.display_order,t.brand,t.category,t.mode,t.bonus ORDER BY t.display_order`;
 
+router.get('/dashboard', async (req,res,next) => {
+  try {
+    const { role, representative, agent_name, departments, department } = req.user;
+    if (!['agent','supervisor','admin','manager'].includes(role)) return res.sendStatus(403);
+    const own = (representative || agent_name || '').trim().toLowerCase();
+    const allowed = (departments?.length ? departments : [department]).filter(Boolean).map(s=>s.trim());
+    const {rows: roster} = await pool.query(rosterSql);
+    const {rows: keys} = await pool.query('SELECT DISTINCT jsonb_object_keys(agent_plans) AS key FROM public.laska_plan_targets');
+    const planned = new Set(keys.map(r=>r.key));
+    const seen = new Set();
+    const team = roster.filter(r => {
+      if (!r.name || !visibleAgent(r.name) || !planned.has(r.code) || seen.has(r.name)) return false;
+      if (role==='agent' && r.name.toLowerCase()!==own) return false;
+      if (role==='supervisor' && !allowed.includes(r.department.trim())) return false;
+      seen.add(r.name);
+      return true;
+    });
+    if (!team.length) return res.json({team:[]});
+    const {rows: debt} = await pool.query(`SELECT agent,
+      coalesce(sum(balance) filter(where shipped_days>=14),0)::float8 AS overdue,
+      coalesce(sum(balance) filter(where shipped_days>=21),0)::float8 AS penalty
+      FROM public.laska_receivables WHERE agent=ANY($1::text[]) AND balance>0 AND NOT is_network
+      AND ($2::boolean OR department=ANY($3::text[])) GROUP BY agent`,
+      [team.map(r=>r.name),role!=='supervisor',allowed]);
+    const result=[];
+    for (const {code,name} of team) {
+      if (req.aborted) return;
+      const {rows} = await pool.query(executionSql,[name,code]);
+      const due=debt.find(r=>r.agent===name);
+      result.push({code,name,turnover:rows[0]?.turnover??null,
+        overdue:due?.overdue??0,penalty:due?.penalty??0,
+        facts:rows.map(({metric,scope,target,actual})=>({metric,scope,target,actual}))});
+    }
+    res.json({team:result});
+  } catch(error) { next(error); }
+});
+
 router.get('/execution', async (req, res) => {
   const { rows } = await pool.query(rosterSql);
   const own = (req.user.representative || req.user.agent_name || '').trim().toLowerCase();
