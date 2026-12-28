@@ -32,6 +32,13 @@ router.get('/summary', ...withSalesTenant, dispatchSalesOperation('summary'));
 router.get('/by-days/filters', ...withSalesTenant, dispatchSalesOperation('byDaysFilters'));
 router.get('/by-days', ...withSalesTenant, dispatchSalesOperation('byDays'));
 router.get('/history', ...withSalesTenant, dispatchSalesOperation('history'));
+router.get('/route-history/batch', ...withSalesTenant, (req, res, next) => {
+  if (req.salesTenant !== 'laska' || req.query.view !== 'details-batch') {
+    return res.status(400).json({ success: false, message: 'LASKA details-batch required' });
+  }
+  res.set('Cache-Control', 'private, no-store');
+  return next();
+}, dispatchSalesOperation('routeHistory'));
 router.get(
   '/route-history',
   ...withSalesTenant,

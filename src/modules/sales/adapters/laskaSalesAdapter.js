@@ -234,7 +234,7 @@ const getLaskaRouteHistory = async (req, res) => {
       });
     }
 
-    if (['stores', 'details'].includes(req.query.view)) {
+    if (['stores', 'details', 'details-batch'].includes(req.query.view)) {
       if (req.query.view === 'details' && (typeof req.query.storeCode !== 'string' || !req.query.storeCode.trim())) {
         return res.status(400).json({ success: false, message: 'storeCode is required for details' });
       }

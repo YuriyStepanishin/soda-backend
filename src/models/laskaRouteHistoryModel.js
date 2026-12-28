@@ -35,7 +35,7 @@ const kyivDate = () => {
 };
 
 export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
-  if (!['stores', 'details'].includes(query.view)) throw inputError('view must be stores or details');
+  if (!['stores', 'details', 'details-batch'].includes(query.view)) throw inputError('view must be stores, details or details-batch');
   const period = query.period || '4weeks';
   if (!['4weeks', '4months'].includes(period)) throw inputError('period must be 4weeks or 4months');
   const currentDate = query.asOfDate || kyivDate();
@@ -56,6 +56,12 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
   }
   if (query.view === 'details' && (typeof query.storeCode !== 'string' || !query.storeCode.trim())) {
     throw inputError('storeCode is required for details');
+  }
+
+  const batch = query.view === 'details-batch';
+  const storeCodes = batch && typeof query.storeCodes === 'string' ? [...new Set(values(query.storeCodes))] : [];
+  if (batch && (!storeCodes.length || storeCodes.length > 25 || storeCodes.some(code => code.length > 80) || query.storeCode != null)) {
+    throw inputError('storeCodes must contain 1 to 25 distinct store codes');
   }
 
   const columns = Array.from({ length: 4 }, (_, index) => {
@@ -111,6 +117,7 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
       add(prefix + column, values(query[key]));
     }
     if (!catalog) {
+      if (batch) add('s.store_code', storeCodes);
       if (query.storeCode != null) { params.push(String(query.storeCode)); conditions.push('s.store_code = $' + params.length); }
       add('s.store_name', values(query.store));
       const search = String(query.storeSearch || '').trim();
@@ -159,7 +166,7 @@ export const createRouteHistoryPlan = ({ query = {}, user } = {}) => {
     return 'COALESCE(NULLIF(BTRIM(' + column + "::text), ''), '" + fallback + "') AS " + '"' + field + '"';
   }).join(', ');
   return {
-    ...meta, view: 'details',
+    ...meta, view: query.view, storeCodes,
     details: {
       sql: `SELECT s.store_code, COALESCE(MAX(NULLIF(s.store_name, '')), 'Без ТТ') AS store_name,
         s.product_code, COALESCE(MAX(NULLIF(s.product_name, '')), 'Без товару') AS product,
@@ -202,32 +209,41 @@ export const getFastRouteHistory = async ({ pool, query, user }) => {
     };
   }
   const [details, catalog] = await Promise.all([run(plan.details), run(plan.catalog)]);
-  const items = details.rows.map((row) => ({
+  const toItems = (rows) => rows.map((row) => ({
     product: row.product, productCode: row.product_code, startDate: row.start_date,
     year: row.year, periodNumber: row.period_number,
     quantity: Number(row.quantity || 0), amount: Number(row.amount || 0), weight: Number(row.weight || 0),
     ...Object.fromEntries(plan.groupingFields.map((field) => [field, row[field]])),
   }));
-  const existing = new Set(items.map((item) => JSON.stringify(plan.groupingFields.map((field) => item[field]))));
-  for (const row of catalog.rows) {
-    const key = JSON.stringify(plan.groupingFields.map((field) => row[field]));
-    if (existing.has(key)) continue;
-    existing.add(key);
-    items.push({
-      product: '', productCode: null, startDate: plan.columns[0].key,
-      year: null, periodNumber: null, quantity: 0, amount: 0, weight: 0,
-      ...Object.fromEntries(plan.groupingFields.map((field) => [field, row[field]])),
-    });
+  const catalogItems = catalog.rows.map(row => ({
+    product: '', productCode: null, startDate: plan.columns[0].key,
+    year: null, periodNumber: null, quantity: 0, amount: 0, weight: 0,
+    ...Object.fromEntries(plan.groupingFields.map((field) => [field, row[field]])),
+  }));
+  const byCode = new Map();
+  for (const row of details.rows) {
+    if (!byCode.has(row.store_code)) byCode.set(row.store_code, []);
+    byCode.get(row.store_code).push(row);
   }
-  const hasHistory = details.rows.length > 0;
+  const makeStore = (code) => {
+    const rows = byCode.get(code) || [];
+    return { code, name: rows[0]?.store_name || 'Без ТТ', hasHistory: rows.length > 0, items: toItems(rows) };
+  };
+  if (plan.view === 'details-batch') {
+    // Share the zero-sales catalog once per package, not once per outlet.
+    return { success: true, periods: plan.columns, catalogItems, stores: plan.storeCodes.map(makeStore) };
+  }
+  const store = makeStore(query.storeCode);
+  const keyFor = item => JSON.stringify(plan.groupingFields.map(field => item[field]));
+  const existing = new Set(store.items.map(keyFor));
+  for (const item of catalogItems) {
+    const key = keyFor(item);
+    if (!existing.has(key)) { existing.add(key); store.items.push(item); }
+  }
   return {
     success: true, periods: plan.columns,
-    summary: { allStores: 1, withoutHistory: hasHistory ? 0 : 1 },
+    summary: { allStores: 1, withoutHistory: store.hasHistory ? 0 : 1 },
     filters: { departments: [], agents: [], route: '' },
-    stores: [{
-      code: query.storeCode, name: details.rows[0]?.store_name || 'Без ТТ',
-      hasHistory, items,
-    }],
+    stores: [store],
   };
 };
-
