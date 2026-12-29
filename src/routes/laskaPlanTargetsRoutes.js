@@ -101,7 +101,7 @@ SELECT a.store_code,coalesce(r.name,p.title) name,r.days,
 FROM amounts a JOIN points p USING(store_code) LEFT JOIN routes r USING(store_code)
 GROUP BY a.store_code,r.name,p.title,r.days,r.pos ORDER BY r.pos,p.title`;
 
-const executionSql = `WITH dates AS (
+const executionSql = (includeGroups = false) => `WITH dates AS (
  SELECT ${kyivDay} AS today
 ), products AS (
  SELECT DISTINCT ON (product_code) product_code,tm,manufacturer,group_name,subgroup
@@ -121,6 +121,9 @@ const executionSql = `WITH dates AS (
 )
 SELECT t.id,t.label,t.metric,t.target::float8 AS target,t.category AS scope,t.mode AS "bonusMode",t.bonus::float8 AS bonus,
  (SELECT sum(amount)::float8 FROM lines) AS turnover,
+ ${includeGroups ? `(SELECT coalesce(jsonb_agg(jsonb_build_object('group', name, 'amount', amount)), '[]'::jsonb)
+  FROM (SELECT coalesce(nullif(trim(group_name),''),'Без групи') AS name, sum(amount)::float8 AS amount
+        FROM lines GROUP BY 1) grouped) AS "salesGroups",` : ''}
  (SELECT max(sale_date)::date::text FROM lines) AS latest,
  (SELECT (turnover_rates->'agents'->>$1)::float8 FROM public.laska_plan_targets WHERE turnover_rates IS NOT NULL LIMIT 1) AS rate,
  CASE WHEN EXISTS(SELECT 1 FROM lines) THEN coalesce(sum(s.grn),0)::float8 END AS revenue,
@@ -161,10 +164,12 @@ router.get('/dashboard', async (req,res,next) => {
     const result=[];
     for (const {code,name} of team) {
       if (req.aborted) return;
-      const {rows} = await pool.query(executionSql,[name,code]);
+      const includeGroups = req.query.groups === '1';
+      const {rows} = await pool.query(executionSql(includeGroups),[name,code]);
       const due=debt.find(r=>r.agent===name);
       result.push({code,name,turnover:rows[0]?.turnover??null,
         overdue:due?.overdue??0,penalty:due?.penalty??0,
+        ...(includeGroups ? {salesGroups:rows[0]?.salesGroups??null} : {}),
         facts:rows.map(({metric,scope,target,actual})=>({metric,scope,target,actual}))});
     }
     res.json({team:result});
@@ -189,7 +194,7 @@ router.get('/execution', async (req, res) => {
     return res.json({ categories, outlets });
   }
   const facts = selected
-    ? (await pool.query(executionSql, [selected.name, selected.code || selected.name])).rows
+    ? (await pool.query(executionSql(), [selected.name, selected.code || selected.name])).rows
     : [];
   const financial = ['admin','manager','agent'].includes(req.user.role);
   const rate = financial ? facts[0]?.rate ?? null : null;
