@@ -102,6 +102,7 @@ export const refreshSalesHistoryDaily = async ({
   dateTo,
   dates,
   client: existingClient,
+  captureChanges = false,
 }) => {
   if (!dates?.length && (!dateFrom || !dateTo)) {
     return { refreshed: false, rows: 0 };
@@ -128,6 +129,12 @@ export const refreshSalesHistoryDaily = async ({
     const sourceDateFilter = dates?.length
       ? 's.sale_date = ANY($1::date[])'
       : 's.sale_date BETWEEN ($1::date + 1) AND ($2::date + 1)';
+
+    // Compare the actual business-day aggregate, including removals and
+    // dictionary enrichment, not timestamps or unchanged reimported invoices.
+    const historyFields = 'sale_date, ta, store_code, store_name, product_code, product_name, manufacturer, tm, group_name, subgroup, packaging, quantity, amount, weight';
+    if (captureChanges) await client.query(`CREATE TEMP TABLE laska_history_before ON COMMIT DROP AS
+      SELECT ${historyFields} FROM public.sales_history_daily WHERE ${dailyDateFilter}`, params);
 
     await client.query(
       `
@@ -185,9 +192,25 @@ export const refreshSalesHistoryDaily = async ({
       params,
     );
 
+    let changes;
+    if (captureChanges) {
+      const diff = await client.query(`
+        WITH history_after AS MATERIALIZED (
+          SELECT ${historyFields} FROM public.sales_history_daily WHERE ${dailyDateFilter}
+        ), changed AS (
+          (SELECT * FROM pg_temp.laska_history_before EXCEPT ALL SELECT * FROM history_after)
+          UNION ALL
+          (SELECT * FROM history_after EXCEPT ALL SELECT * FROM pg_temp.laska_history_before)
+        )
+        SELECT to_char(sale_date, 'YYYY-MM-DD') AS date,
+          array_agg(DISTINCT store_code) AS codes FROM changed GROUP BY sale_date
+      `, params);
+      changes = diff.rows;
+    }
+
     if (ownsClient) await client.query('COMMIT');
 
-    return { refreshed: true, rows: result.rowCount };
+    return { refreshed: true, rows: result.rowCount, ...(captureChanges ? { changes } : {}) };
   } catch (error) {
     if (ownsClient) await client.query('ROLLBACK');
     throw error;

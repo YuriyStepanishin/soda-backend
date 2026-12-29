@@ -1,3 +1,4 @@
+import { getLaskaHistoryChanges } from './laskaHistoryRevisionModel.js';
 import { visibleAgent } from '../utils/laskaAgentOptions.js';
 
 import { ROLES } from '../constants/roles.js';
@@ -194,8 +195,12 @@ export const getFastRouteHistory = async ({ pool, query, user }) => {
   const run = ({ sql, params }) => pool.query(sql, params);
   if (plan.view === 'stores') {
     const [stores, filters] = await Promise.all([run(plan.stores), run(plan.filters)]);
+    const delta = query.sinceRevision !== undefined && query.targetRevision !== undefined
+      ? await getLaskaHistoryChanges(pool, Number(query.sinceRevision), Number(query.targetRevision),
+        plan.dateFrom, plan.dateTo, stores.rows.map(row => row.store_code))
+      : undefined;
     return {
-      success: true, periods: plan.columns,
+      success: true, periods: plan.columns, ...(delta ? { delta } : {}),
       summary: { allStores: stores.rows.length,
         withoutHistory: stores.rows.filter((row) => !row.has_recent_sales).length },
       filters: {
