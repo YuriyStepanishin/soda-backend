@@ -1,3 +1,4 @@
+import { recordLaskaHistoryRevision } from '../models/laskaHistoryRevisionModel.js';
 import XLSX from 'xlsx';
 import { salesResponseCache } from '../middleware/salesResponseCache.js';
 import { laskaWorkbookRows } from './laskaWorkbookRows.js';
@@ -232,6 +233,7 @@ export const importLaskaSales = async (input) => {
     const salesHistoryDaily = await refreshSalesHistoryDaily({
       dates: importedDates,
       client,
+      captureChanges: true,
     });
 
     // Record a durable revision in the same transaction as the imported sales.
@@ -240,9 +242,12 @@ export const importLaskaSales = async (input) => {
       revision bigint NOT NULL DEFAULT 0,
       updated_at timestamptz NOT NULL DEFAULT now()
     )`);
-    await client.query(`INSERT INTO public.soda_data_revision (id, revision, updated_at)
+    const revisionResult = await client.query(`INSERT INTO public.soda_data_revision (id, revision, updated_at)
       VALUES (1, 1, now()) ON CONFLICT (id) DO UPDATE
-      SET revision = public.soda_data_revision.revision + 1, updated_at = now()`);
+      SET revision = public.soda_data_revision.revision + 1, updated_at = now()
+      RETURNING revision`);
+    const { changes, ...historySummary } = salesHistoryDaily;
+    await recordLaskaHistoryRevision(client, revisionResult.rows[0].revision, changes);
     await client.query('COMMIT');
     salesResponseCache.invalidate('laska');
     return {
@@ -250,7 +255,7 @@ export const importLaskaSales = async (input) => {
       deleted: deleted.rowCount,
       dates: importedDates,
       rowsByFile,
-      salesHistoryDaily,
+      salesHistoryDaily: historySummary,
     };
   } catch (error) {
     await client.query('ROLLBACK');
