@@ -1,6 +1,6 @@
 export const validateBody = (schema) => {
   return (req, res, next) => {
-    const { error } = schema.validate(req.body, {
+    const { error, value } = schema.validate(req.body, {
       abortEarly: false,
       stripUnknown: true,
     });
@@ -12,6 +12,7 @@ export const validateBody = (schema) => {
       });
     }
 
+    req.body = value;
     next();
   };
 };
