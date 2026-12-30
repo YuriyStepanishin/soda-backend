@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { getPool } from '../db/index.js';
 import { salesResponseCache } from '../middleware/salesResponseCache.js';
@@ -24,6 +25,26 @@ router.get('/revision', ...withSalesTenant, async (req, res, next) => {
       revision = Number(current.rows[0]?.revision ?? 0);
     }
     res.set('Cache-Control', 'private, no-store');
+    if (req.salesTenant === 'laska' && req.query.offline === '1') {
+      const { rows } = await getPool(req.salesTenant).query(`SELECT relname, pg_relation_filenode(relid)::text AS file,
+               n_tup_ins::text AS ins, n_tup_upd::text AS upd, n_tup_del::text AS del
+          FROM pg_stat_user_tables WHERE schemaname='public' AND relname IN
+          ('sales_history_daily','sales_routes','laska_receivables','laska_receivables_sync',
+           'products','outlet_equipment','laska_plan_targets','laska_price_versions',
+           'laska_price_items','agents','laska_agent_access') ORDER BY relname`);
+      const fingerprint = names => createHash('sha256')
+        .update(JSON.stringify(rows.filter(row => names.includes(row.relname))))
+        .digest('hex').slice(0, 24);
+      return res.json({ success: true, revision, offline: {
+        sales: fingerprint(['sales_history_daily']),
+        routes: fingerprint(['sales_routes','agents','laska_agent_access']),
+        products: fingerprint(['products']),
+        debt: fingerprint(['laska_receivables','laska_receivables_sync']),
+        equipment: fingerprint(['outlet_equipment']),
+        plans: fingerprint(['laska_plan_targets']),
+        price: fingerprint(['laska_price_versions','laska_price_items'])
+      } });
+    }
     res.json({ success: true, revision });
   } catch (error) { next(error); }
 });
