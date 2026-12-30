@@ -19,7 +19,7 @@ export const findUserById = async (tenant, id) => {
 export const findUserByEmail = async (tenant, email) => {
   const pool = getUserPool(tenant);
 
-  const result = await pool.query('SELECT * FROM users WHERE email = $1', [
+  const result = await pool.query('SELECT * FROM users WHERE lower(email) = $1', [
     email,
   ]);
 

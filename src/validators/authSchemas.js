@@ -7,9 +7,9 @@ export const registerSchema = Joi.object({
 });
 
 export const loginSchema = Joi.object({
-  email: Joi.string().email().required(),
+  email: Joi.string().trim().lowercase().max(160).pattern(/^[\p{L}\p{N}._+@-]+$/u).required(),
 
-  password: Joi.string().required(),
+  password: Joi.string().max(72, 'utf8').required(),
 });
 
 export const changePasswordSchema = Joi.object({

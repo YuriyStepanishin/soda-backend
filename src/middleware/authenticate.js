@@ -24,19 +24,19 @@ export const authenticate = async (req, res, next) => {
   let payload;
   try {
     payload = jwt.verify(token, process.env.JWT_SECRET);
-    if (typeof payload.email !== 'string') throw new Error('Missing identity');
+    if (typeof payload.email !== 'string' || !Number.isInteger(payload.id)) throw new Error('Missing identity');
   } catch {
     return res.status(401).json({ success: false, message: 'Сесія завершилася. Увійдіть у застосунок повторно.' });
   }
 
   try {
 
-    const userContext = await getAuthContextByEmail(payload.email);
+    const userContext = await getAuthContextByEmail(payload.email, payload);
 
     if (!userContext) {
       return res.status(403).json({
         success: false,
-        message: 'Access denied',
+        message: 'Обліковий запис вимкнено або сесію відкликано.',
       });
     }
 

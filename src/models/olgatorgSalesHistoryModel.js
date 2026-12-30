@@ -458,8 +458,13 @@ const addRoleFilters = (conditions, params, user) => {
       break;
 
     case ROLES.SUPERVISOR:
-      params.push(getAgentsByDepartments(user.departments || []));
-      conditions.push(`agent_name = ANY($${params.length})`);
+      if (user.managedAccess) {
+        params.push(user.departments || []);
+        conditions.push(`department = ANY(${params.length})`);
+      } else {
+        params.push(getAgentsByDepartments(user.departments || []));
+        conditions.push(`agent_name = ANY(${params.length})`);
+      }
       break;
 
     case ROLES.BRAND_MANAGER:

@@ -165,6 +165,7 @@ export const buildSalesWhere = (user) => {
       };
 
     case ROLES.SUPERVISOR: {
+      if (user.managedAccess) return { where: 'WHERE department = ANY($1)', params: [user.departments || []] };
       const agents = getAgentsByDepartments(user.departments);
 
       return {

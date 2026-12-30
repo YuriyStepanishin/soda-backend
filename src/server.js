@@ -25,6 +25,7 @@ import importRoutes from './routes/olgatorgImportRoutes.js';
 import uploadPhotosRoutes from './routes/uploadPhotos.js';
 import laskaDictionaryRoutes from './routes/laskaDictionaryRoutes.js';
 import adminDictionariesRoutes from './routes/adminDictionariesRoutes.js';
+import adminClientsRoutes from './routes/adminClientsRoutes.js';
 import laskaUploadRoutes from './routes/laskaUploadRoutes.js';
 import laskaEquipmentRoutes from './routes/laskaEquipmentRoutes.js';
 import laskaPhotoReportRoutes from './routes/laskaPhotoReportRoutes.js';
@@ -72,6 +73,7 @@ app.use('/api/prices', priceRoutes);
 app.use('/api/imports', importRoutes);
 app.use('/api/laska/dictionary', laskaDictionaryRoutes);
 app.use('/api/admin/dictionaries', adminDictionariesRoutes);
+app.use('/api/admin/clients', adminClientsRoutes);
 app.use('/api/laska/upload', laskaUploadRoutes);
 app.use('/api/laska/imports', laskaImportRoutes);
 
